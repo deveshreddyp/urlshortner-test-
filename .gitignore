@@ -6,3 +6,10 @@ __pycache__/
 *.pyc
 .idea/
 .vscode/
+
+logs/
+*.zip
+.coverage
+.venv/
+.env.*
+!.env.example

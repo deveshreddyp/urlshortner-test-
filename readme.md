@@ -1,220 +1,32 @@
+# Linkly
+Run the FastAPI dashboard backed by PostgreSQL 17 and Redis.
 
-# URL Shortener API
+## Local launch
+With Docker Desktop running, open PowerShell in this folder. For a new installation only, generate a fresh .env in an empty configuration directory using the following command from the project root.
 
-A backend URL shortening service built using **Python, FastAPI, PostgreSQL, and SQLAlchemy**.
+    python -c "import secrets; print('JWT_SECRET_KEY='+secrets.token_hex(32),'POSTGRES_PASSWORD='+secrets.token_hex(24),sep=chr(10),file=open('.env','x'))"
+    docker compose up --build --wait
 
-This application converts long URLs into short, unique URLs and redirects users to the original destination. It also supports click tracking, URL expiration, analytics, and deletion.
+Open http://127.0.0.1:8000/dashboard and register. Use /docs for API schemas and /health for dependency checks. Stop with docker compose down. The named PostgreSQL volume persists. Keep .env private and retain the password across restarts.
 
-## Features
+For native development install requirements.txt with Python 3.11 or 3.12. Set DATABASE_URL (postgresql+psycopg), REDIS_URL and JWT_SECRET_KEY in the process environment. Run python -m app.migrate then uvicorn app.main:app. The migration supports fresh databases and the supplied v2 schema with user ownership. Back up existing data before upgrading.
 
-- Create unique short URLs
-- Redirect short URLs to original URLs
-- Base62 encoding for short codes
-- Track the number of clicks
-- Retrieve URL details
-- View URL analytics
-- Set expiration dates for short URLs
-- Reject expired URLs
-- Delete shortened URLs
-- Input validation using Pydantic
-- Database connection pooling
-- Atomic click counting
-- Automated testing with pytest
-- Interactive API documentation with Swagger
+## Link management
+POST /api/auth/register with email and password, then POST /api/auth/login with form username (email) and password. Send the returned bearer token on management requests. GET /api/auth/me checks identity.
 
-## Tech Stack
+POST /api/shorten takes url, optional expires_at with timezone and optional alias (3 to 20 characters, alphanumeric first, then letters, digits, hyphens or underscores). Aliases are case sensitive. Conflicts return 409. Creation allows five requests per IP per minute. Registration and login each allow 15 per IP per minute. Limits fail open during Redis outages.
 
-| Technology | Purpose |
-|---|---|
-| Python | Backend programming |
-| FastAPI | REST API framework |
-| PostgreSQL | Relational database |
-| SQLAlchemy | ORM and database operations |
-| Psycopg | PostgreSQL driver |
-| Pydantic | Request validation and schemas |
-| Pytest | Automated testing |
-| Uvicorn | ASGI server |
-
-## Project Structure
-
-```text
-url-shortener/
-│
-├── app/
-│   ├── __init__.py
-│   ├── main.py
-│   ├── database.py
-│   ├── models.py
-│   ├── schemas.py
-│   └── utils.py
-│
-├── tests/
-│   ├── conftest.py
-│   ├── test_api.py
-│   └── test_utils.py
-│
-├── .env
-├── requirements.txt
-└── README.md
-```
-
-## Installation and Setup
-
-### 1. Clone the repository
-
-```bash
-git clone YOUR_GITHUB_REPOSITORY_URL
-cd url-shortener
-```
-
-### 2. Create a virtual environment
-
-```bash
-python -m venv venv
-```
-
-Activate it on Windows:
-
-```powershell
-venv\Scripts\Activate
-```
-
-### 3. Install dependencies
-
-```bash
-pip install -r requirements.txt
-```
-
-### 4. Configure PostgreSQL
-
-Create a PostgreSQL database:
-
-```sql
-CREATE DATABASE url_shortener;
-```
-
-Configure your `.env` file:
-
-```env
-DATABASE_URL=postgresql+psycopg://postgres:YOUR_PASSWORD@localhost:5432/url_shortener
-```
-
-Replace `YOUR_PASSWORD` with your PostgreSQL password.
-
-**Never commit your `.env` file or database credentials to GitHub.**
-
-### 5. Run the application
-
-```bash
-uvicorn app.main:app --reload
-```
-
-The API will run at:
-
-```text
-http://127.0.0.1:8000
-```
-
-## API Documentation
-
-FastAPI automatically generates interactive API documentation.
-
-Swagger UI:
-
-```text
-http://127.0.0.1:8000/docs
-```
-
-ReDoc:
-
-```text
-http://127.0.0.1:8000/redoc
-```
-
-## API Endpoints
-
-| Method | Endpoint | Description |
-|---|---|---|
-| GET | `/` | Health check |
-| POST | `/api/shorten` | Create a short URL |
-| GET | `/{short_code}` | Redirect to original URL |
-| GET | `/api/urls/{short_code}` | Retrieve URL details |
-| GET | `/api/analytics/{short_code}` | Retrieve URL analytics |
-| DELETE | `/api/urls/{short_code}` | Delete a short URL |
-
-## Example Request
-
-### Create a short URL
-
-**POST** `/api/shorten`
-
-Request body:
-
-```json
-{
-    "url": "https://www.example.com",
-    "expires_at": "2027-12-31T23:59:59Z"
-}
-```
-
-Example response:
-
-```json
-{
-    "short_code": "1",
-    "short_url": "http://127.0.0.1:8000/1"
-}
-```
-
-The short code and URL above are illustrative examples.
+GET /api/urls accepts offset, limit (default 25, maximum 100) and q for case-insensitive literal search across codes and destinations. X-Account-Links and X-Account-Clicks give lifetime totals. X-Matching-Links counts filtered links. GET, PATCH or DELETE /api/urls/{code} reads, changes or removes a link. PATCH accepts url and enabled. Download an SVG from GET /api/urls/{code}/qr. GET /api/analytics/{code} gives totals and /advanced adds daily UTC counts. GET /api/export.csv accepts q and days (7, 14 or 30, default 30). It includes every matching owned code across pages, one row per UTC date through today, including zero clicks. Public GET /{code} redirects with 302, returns 404 for missing or paused codes and 410 after expiry.
 
 ## Testing
+Use a dedicated disposable PostgreSQL database named url_shortener_test. Set TEST_DATABASE_URL to its psycopg URL. The suite clears its users, links and events. Redis is simulated in memory with Lua enabled.
 
-Run the automated test suite:
+    pip install -r requirements-dev.txt
+    python -m pytest -q
+    node --check app/static/script.js
 
-```bash
-python -m pytest -v
-```
+## Release boundaries
+The dashboard requests ten links per page. The analytics dropdown shows links on the current page. Search to locate a specific link. Browser tokens remain in local storage. Before public hosting configure TLS, trusted host and proxy handling, secret management, monitoring, backups and restore tests. Check rate limits behind the proxy. Run the CI container smoke check and verify redirects and QR scans using the intended domain.
 
-The tests cover:
-
-- URL creation
-- Invalid URL validation
-- Redirect functionality
-- Click tracking
-- Analytics
-- URL deletion
-- Expiration handling
-- Nonexistent URLs
-- Concurrent click requests
-- Base62 encoding
-
-## Key Technical Concepts
-
-- REST API development
-- Database modeling and relationships
-- SQLAlchemy ORM
-- Base62 encoding
-- Input validation
-- HTTP status codes
-- Database transactions
-- Atomic database updates
-- Connection pooling
-- Timezone-aware expiration
-- Automated testing
-- Concurrent request handling
-
-## Future Improvements
-
-- User authentication
-- Custom short codes
-- Rate limiting
-- QR code generation
-- Redis caching
-- Advanced analytics
-- Docker deployment
-- Cloud deployment
-
-## Author
-
-Developed as a backend engineering project to explore API development, database management, and scalable application design.
+## Live browser checks
+On Windows with Docker Desktop, Python, Chrome and Python Playwright installed, run ./Run-Linkly.ps1 from PowerShell. It generates .env only if missing, starts the linkly Compose project, checks both services and runs e2e/browser.py. The test creates a unique account and deletes its test link on success. Use a development stack. The stack remains running. Stop it with docker compose -p linkly down. Keep .env private.

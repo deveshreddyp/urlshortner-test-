@@ -1,23 +1,80 @@
-
 from datetime import datetime, timezone
 
 from pydantic import BaseModel, HttpUrl, field_validator
 
 
-# Request schema for creating a short URL
+class UserCreate(BaseModel):
+    email: str
+    password: str
+
+    @field_validator("email")
+    @classmethod
+    def validate_email(cls, value):
+        value = value.strip().lower()
+
+        if "@" not in value or value.endswith("@"):
+            raise ValueError("Invalid email address")
+
+        return value
+
+    @field_validator("password")
+    @classmethod
+    def validate_password(cls, value):
+
+        if len(value) < 8:
+            raise ValueError(
+                "Password must be at least 8 characters"
+            )
+
+        return value
+
+
+class UserResponse(BaseModel):
+    id: int
+    email: str
+    created_at: datetime
+
+
+class TokenResponse(BaseModel):
+    access_token: str
+    token_type: str = "bearer"
+
+
+from pydantic import Field
+
 class URLCreate(BaseModel):
+    alias: str | None = Field(None, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{2,19}$")
     url: HttpUrl
     expires_at: datetime | None = None
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, value):
+
+        if value.scheme not in ("http", "https"):
+            raise ValueError(
+                "Only HTTP and HTTPS are allowed"
+            )
+
+        if value.username or value.password:
+            raise ValueError(
+                "URLs containing credentials are not allowed"
+            )
+
+        return value
 
     @field_validator("expires_at")
     @classmethod
     def validate_expiration(cls, value):
+
         if value is not None:
 
-            if value.tzinfo is None:
+            if value.tzinfo is None or value.utcoffset() is None:
                 raise ValueError(
                     "Expiration must include a timezone"
                 )
+
+            value = value.astimezone(timezone.utc)
 
             if value <= datetime.now(timezone.utc):
                 raise ValueError(
@@ -26,78 +83,43 @@ class URLCreate(BaseModel):
 
         return value
 
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {
-                    "url": "https://www.example.com",
-                    "expires_at": "2027-12-31T23:59:59Z"
-                }
-            ]
-        }
-    }
 
-
-# Response after creating a short URL
 class URLResponse(BaseModel):
     short_code: str
     short_url: str
 
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {
-                    "short_code": "1",
-                    "short_url": "http://127.0.0.1:8000/1"
-                }
-            ]
-        }
-    }
 
-
-# Response containing URL details
 class URLDetailResponse(BaseModel):
     short_code: str
     original_url: str
     created_at: datetime
 
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {
-                    "short_code": "1",
-                    "original_url": "https://www.example.com",
-                    "created_at": "2026-11-20T10:30:00"
-                }
-            ]
-        }
-    }
 
-
-# Response for displaying URLs in the dashboard
 class URLDashboardItem(BaseModel):
+    enabled: bool
     short_code: str
     original_url: str
     total_clicks: int
     created_at: datetime
     expires_at: datetime | None = None
 
-# Response containing URL analytics
+
 class URLAnalyticsResponse(BaseModel):
     short_code: str
     original_url: str
     total_clicks: int
     created_at: datetime
 
-    model_config = {
-        "json_schema_extra": {
-            "examples": [
-                {
-                    "short_code": "1",
-                    "original_url": "https://www.example.com",
-                    "total_clicks": 25,
-                    "created_at": "2026-11-20T10:30:00"
-                }
-            ]
-        }
-    }
+
+class DailyClickItem(BaseModel):
+    date: str
+    clicks: int
+
+
+class AdvancedAnalyticsResponse(BaseModel):
+    short_code: str
+    original_url: str
+    total_clicks: int
+    created_at: datetime
+    expires_at: datetime | None
+    daily_clicks: list[DailyClickItem]
