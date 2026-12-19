@@ -23,3 +23,24 @@ services:
     plan: free
     ipAllowList: []
     maxmemoryPolicy: allkeys-lru
+  - type: web
+    name: vkurl
+    runtime: docker
+    branch: codex/linkly-deployment
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        fromService:
+          type: web
+          name: linkly-varun20102005
+          envVarKey: DATABASE_URL
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: linkly-cache
+          property: connectionString
