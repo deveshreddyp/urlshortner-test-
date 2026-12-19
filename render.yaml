@@ -1,0 +1,25 @@
+services:
+  - type: web
+    name: linkly-varun20102005
+    runtime: docker
+    branch: codex/linkly-deployment
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET_KEY
+        generateValue: true
+      - key: REDIS_URL
+        fromService:
+          type: keyvalue
+          name: linkly-cache
+          property: connectionString
+  - type: keyvalue
+    name: linkly-cache
+    region: singapore
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: allkeys-lru

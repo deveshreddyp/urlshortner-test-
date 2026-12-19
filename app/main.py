@@ -47,7 +47,7 @@ app = FastAPI(
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-from app.manage import router, matching
+from app.manage import router, matching, public_base
 from fastapi import Response
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -174,7 +174,9 @@ def get_me(
 # -------------------------
 
 @app.get("/")
-def home():
+def home(request: Request):
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/dashboard", status_code=302)
     return {
         "message": "Linkly API is running"
     }
@@ -324,7 +326,7 @@ def shorten_url(
         db.refresh(new_url)
 
         short_url = (
-            f"{str(request.base_url).rstrip('/')}/"
+            f"{public_base(request)}/"
             f"{new_url.short_code}"
         )
 

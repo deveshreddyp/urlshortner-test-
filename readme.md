@@ -30,3 +30,6 @@ The dashboard requests ten links per page. The analytics dropdown shows links on
 
 ## Live browser checks
 On Windows with Docker Desktop, Python, Chrome and Python Playwright installed, run ./Run-Linkly.ps1 from PowerShell. It generates .env only if missing, starts the linkly Compose project, checks both services and runs e2e/browser.py. The test creates a unique account and deletes its test link on success. Use a development stack. The stack remains running. Stop it with docker compose -p linkly down. Keep .env private.
+
+## Render deployment
+Create a free Neon project near Singapore and use the direct PostgreSQL URL with SSL enabled. In Render, select New Blueprint, repository varun20102005/urlshortner and branch codex/linkly-deployment. Enter the direct URL as DATABASE_URL in Render only. The blueprint creates a free Docker web service and a private free Key Value instance. Verify /health and open the root page. The cache is disposable. PostgreSQL holds persistent data. Free plans have quotas and cold starts. Keep independent backups.

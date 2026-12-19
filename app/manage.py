@@ -1,3 +1,4 @@
+import os
 from io import BytesIO
 import qrcode
 from qrcode.image.svg import SvgPathImage
@@ -11,6 +12,10 @@ from app.schemas import URLCreate
 from app.cache import delete_cache
 
 router = APIRouter()
+
+
+def public_base(request):
+    return (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or str(request.base_url)).rstrip("/")
 
 
 class Change(BaseModel):
@@ -45,7 +50,7 @@ def change(data: Change, record=Depends(owned), db=Depends(get_db)):
 @router.get("/api/urls/{short_code}/qr")
 def qr(request: Request, record=Depends(owned)):
     output = BytesIO()
-    qrcode.make(str(request.base_url) + record.short_code, image_factory=SvgPathImage).save(output)
+    qrcode.make(public_base(request) + "/" + record.short_code, image_factory=SvgPathImage).save(output)
     return Response(output.getvalue(), media_type="image/svg+xml",
                     headers={"Content-Disposition": "attachment; filename=link.svg"})
 

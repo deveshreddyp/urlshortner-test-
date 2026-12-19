@@ -29,3 +29,10 @@ def test_login_rate_limit(test_client):
         r = test_client.post("/api/auth/login",data={"username":"unknown@example.org","password":"invalid"})
         assert r.status_code == (429 if i == 15 else 401)
     assert r.headers["retry-after"] == "60"
+
+
+def test_public_dashboard_and_origin(auth_client, monkeypatch):
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://links.example.org/")
+    assert auth_client.get("/", headers={"Accept":"text/html"}).url.path == "/dashboard"
+    result = auth_client.post("/api/shorten", json={"url":"https://example.org"}).json()
+    assert result["short_url"] == "https://links.example.org/" + result["short_code"]

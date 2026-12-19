@@ -7,7 +7,9 @@ from sqlalchemy import event
 
 load_dotenv(Path(__file__).resolve().with_name(".env"))
 
-DATABASE_URL = os.getenv("DATABASE_URL")
+DATABASE_URL = os.environ["DATABASE_URL"]
+if DATABASE_URL.startswith(("postgres://", "postgresql://")):
+    DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL.split("://", 1)[1]
 
 engine = create_engine(
     DATABASE_URL,
