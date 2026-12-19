@@ -47,7 +47,7 @@ app = FastAPI(
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-from app.manage import router, matching, public_base
+from app.manage import router, matching, public_base, LinkState, filter_state
 from fastapi import Response
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
@@ -248,6 +248,7 @@ def health_check(
 def list_urls(
     response: Response,
     q: str = "",
+    state: LinkState = "all",
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -256,14 +257,36 @@ def list_urls(
 
     account = db.query(URL).filter(URL.user_id == current_user.id)
     total, clicks = account.with_entities(func.count(URL.id), func.sum(URL.click_count)).one()
-    results = matching(account, q)
+    searched = matching(account, q)
+    count, paused, expired = searched.with_entities(
+        func.count(URL.id),
+        func.count(URL.id).filter(~URL.enabled),
+        func.count(URL.id).filter(URL.enabled, URL.expires_at <= func.now()),
+    ).one()
+    counts = {"all": count, "active": count - paused - expired, "paused": paused, "expired": expired}
+    for key, value in counts.items():
+        response.headers["X-Count-" + key] = str(value)
+    results = filter_state(searched, state)
     response.headers["X-Account-Links"] = str(total)
     response.headers["X-Account-Clicks"] = str(clicks or 0)
-    response.headers["X-Matching-Links"] = str(results.count() if q.strip() else total)
+    response.headers["X-Matching-Links"] = str(counts[state])
     records = results.order_by(URL.id.desc()).offset(offset).limit(limit).all()
 
+    # One grouped query for the current page, including zero-click days.
+    start = datetime.now(timezone.utc).date() - timedelta(days=6)
+    week = {url.id: [0] * 7 for url in records}
+    if records:
+        day = func.date(ClickEvent.clicked_at)
+        rows = db.query(ClickEvent.url_id, day, func.count(ClickEvent.id)).filter(
+            ClickEvent.url_id.in_(list(week)),
+            ClickEvent.clicked_at >= start,
+            ClickEvent.clicked_at < start + timedelta(days=7),
+        ).group_by(ClickEvent.url_id, day)
+        for link_id, date, clicks_today in rows:
+            week[link_id][(date - start).days] = clicks_today
+
     return [
-        URLDashboardItem(enabled=url.enabled,
+        URLDashboardItem(enabled=url.enabled, week=week[url.id],
             short_code=url.short_code,
             original_url=url.original_url,
             total_clicks=url.click_count,

@@ -96,6 +96,7 @@ class URLDetailResponse(BaseModel):
 
 
 class URLDashboardItem(BaseModel):
+    week: list[int]
     enabled: bool
     short_code: str
     original_url: str

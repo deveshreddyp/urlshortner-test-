@@ -60,6 +60,21 @@ from sqlalchemy import func, or_
 from app.models import ClickEvent
 
 
+from typing import Literal
+
+LinkState = Literal["all", "active", "paused", "expired"]
+
+
+def filter_state(query, state):
+    if state == "paused":
+        return query.filter(~URL.enabled)
+    if state == "expired":
+        return query.filter(URL.enabled, URL.expires_at <= func.now())
+    if state == "active":
+        return query.filter(URL.enabled, or_(URL.expires_at.is_(None), URL.expires_at > func.now()))
+    return query
+
+
 def matching(query, q):
     term = q.strip().lower()
     if not term:
@@ -71,12 +86,12 @@ def matching(query, q):
 
 
 @router.get("/api/export.csv")
-def export_clicks(q: str = "", days: int = 30, db=Depends(get_db), user=Depends(get_current_user)):
+def export_clicks(state: LinkState = "all", q: str = "", days: int = 30, db=Depends(get_db), user=Depends(get_current_user)):
     if days not in (7, 14, 30):
         raise HTTPException(422, "Choose 7, 14 or 30 days")
     end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None) + timedelta(days=1)
     start = end - timedelta(days=days)
-    links = matching(db.query(URL.id, URL.short_code).filter(URL.user_id == user.id), q).subquery()
+    links = filter_state(matching(db.query(URL.id, URL.short_code).filter(URL.user_id == user.id), q), state).subquery()
     day = func.date(ClickEvent.clicked_at)
     rows = db.query(links.c.short_code, day, func.count(ClickEvent.id)).outerjoin(
         ClickEvent, (ClickEvent.url_id == links.c.id) &

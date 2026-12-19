@@ -56,6 +56,89 @@ const periodAverage = document.getElementById("period-average");
 
 
 // ============================================
+
+const nav = document.querySelector("nav");
+const optionsButton = document.querySelector("#toggle-options");
+const extras = document.querySelector("#extras");
+const stateBar = document.querySelector("#states");
+const chart = document.querySelector(".analytics-card");
+let state = "all";
+let view = "links";
+
+function setOptions(open) {
+    extras.hidden = !open;
+    optionsButton.setAttribute("aria-expanded", String(open));
+}
+optionsButton.onclick = () => setOptions(extras.hidden);
+form.addEventListener("invalid", e => {
+    if (extras.contains(e.target)) setOptions(true);
+}, true);
+
+for (const [value, label] of Object.entries({all:"All links",active:"Active",paused:"Paused",expired:"Expired"})) {
+    const button = document.createElement("button");
+    button.dataset.state = value;
+    button.textContent = label + " ";
+    button.append(document.createElement("span"));
+    button.onclick = () => {
+        state = value;
+        pageIndex = 0;
+        loadUrls();
+    };
+    stateBar.append(button);
+}
+
+function updateView() {
+    const titles = {links:"My links", analytics:"Analytics", qr:"QR codes"};
+    const hash = location.hash.slice(1);
+    view = Object.hasOwn(titles, hash) ? hash : "links";
+    document.querySelector("h1").textContent = titles[view];
+    document.querySelector("#composer").hidden = view !== "links";
+    chart.hidden = view !== "analytics";
+    for (const a of nav.querySelectorAll("a")) {
+        if (a.hash === "#" + view) a.setAttribute("aria-current","page");
+        else a.removeAttribute("aria-current");
+    }
+    dashboardContent.dataset.view = view;
+    if (view === "analytics" && !analyticsSelect.value && allUrls.length) {
+        analyticsSelect.value = allUrls[0].short_code;
+        analyticsSelect.dispatchEvent(new Event("change"));
+    }
+}
+window.addEventListener("hashchange", () => {
+    formMessage.textContent = "";
+    updateView();
+});
+
+document.addEventListener("click", e => {
+    document.querySelectorAll("details[open]").forEach(menu => {
+        if (!menu.querySelector("summary").contains(e.target)) menu.open = false;
+    });
+});
+document.addEventListener("keydown", e => {
+    if (e.key === "Escape") document.querySelectorAll("details[open]").forEach(menu => menu.open = false);
+});
+
+function showTrend(cell, url) {
+    const values = url.week;
+    const peak = Math.max(1,...values);
+    const coords = values.map((n,i) => (i * 14 + 2) + "," + (26 - n * 22 / peak)).join(" ");
+    const total = values.reduce((a,b) => a+b,0);
+    const button = document.createElement("button");
+    button.className = "trend";
+    button.title = total + " clicks in 7 days · View analytics for " + url.short_code;
+    button.setAttribute("aria-label",button.title);
+    button.innerHTML = '<svg viewBox="0 0 88 30"><polygon points="2,28 ' + coords + ' 86,28" fill="currentColor" opacity=".08"/><polyline points="' + coords + '" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>';
+    button.onclick = () => {
+        analyticsSelect.value = url.short_code;
+        analyticsRange.value = "7";
+        labelExport();
+        analyticsSelect.dispatchEvent(new Event("change"));
+        location.hash = "analytics";
+        window.scrollTo(0,0);
+    };
+    cell.append(button);
+}
+
 // AUTH HELPERS
 // ============================================
 
@@ -70,11 +153,15 @@ function saveToken(token) {
 function clearToken() {
     localStorage.removeItem(TOKEN_KEY);
     requestVersion++;
+    setOptions(false);
+    state = "all";
     allUrls = [];
     pageIndex = 0;
     currentDailyClicks = [];
     searchInput.value = "";
     urlInput.form.reset();
+        state = "all";
+        setOptions(false);
     authForm.reset();
     profileEmail.textContent = "Signed out";
     profileAvatar.textContent = "U";
@@ -93,6 +180,7 @@ function clearToken() {
 function showAuthPanel(message = "") {
 
     logoutBtn.closest(".sidebar-bottom").hidden = true;
+    nav.hidden = true;
     authPanel.style.display = "block";
     dashboardContent.style.display = "none";
 
@@ -105,6 +193,8 @@ function showAuthPanel(message = "") {
 function showDashboard() {
 
     logoutBtn.closest(".sidebar-bottom").hidden = false;
+    nav.hidden = false;
+    updateView();
     authPanel.style.display = "none";
     dashboardContent.style.display = "block";
 }
@@ -429,6 +519,8 @@ form.addEventListener("submit", async (e) => {
         );
 
         urlInput.form.reset();
+        state = "all";
+        setOptions(false);
         pageIndex = 0;
         searchInput.value = "";
 
@@ -441,7 +533,7 @@ form.addEventListener("submit", async (e) => {
     } finally {
 
         shortenBtn.disabled = false;
-        shortenBtn.innerHTML = 'Shorten URL <span>→</span>';
+        shortenBtn.innerHTML = 'Shorten <span>→</span>';
     }
 });
 
@@ -467,7 +559,7 @@ async function loadUrls() {
 
     try {
 
-        const params = new URLSearchParams({offset: pageIndex * 10, limit: 10, q: searchInput.value.trim()});
+        const params = new URLSearchParams({offset: pageIndex * 10, limit: 10, state, q: searchInput.value.trim()});
         const response = await apiFetch("/api/urls?" + params);
 
         if (!response.ok) {
@@ -476,6 +568,10 @@ async function loadUrls() {
 
         const items = await response.json();
         if (version !== requestVersion) return;
+        for (const button of stateBar.children) {
+            button.setAttribute("aria-pressed", String(button.dataset.state === state));
+            button.querySelector("span").textContent = response.headers.get("X-Count-" + button.dataset.state);
+        }
         matchingCount = Number(response.headers.get("X-Matching-Links"));
         if (!items.length && pageIndex > 0) {
             pageIndex = Math.max(0, Math.ceil(matchingCount / 10) - 1);
@@ -483,6 +579,8 @@ async function loadUrls() {
         }
         totalLinksElement.textContent = response.headers.get("X-Account-Links");
         totalClicksElement.textContent = response.headers.get("X-Account-Clicks");
+        document.getElementById("link-unit").textContent = totalLinksElement.textContent === "1" ? "link" : "links";
+        document.getElementById("click-unit").textContent = totalClicksElement.textContent === "1" ? "click" : "clicks";
         allUrls = items;
 
         renderUrls(allUrls);
@@ -516,13 +614,14 @@ function renderUrls(urls) {
     if (!urlsTable) return;
 
     renderClickChart(urls);
+    updateView();
     const filteredUrls = urls;
     // Empty state
     pager.textContent = "";
     if (filteredUrls.length === 0) {
 
-        const message = !searchInput.value.trim()
-            ? "You haven't created any links yet. Create your first URL above!"
+        const message = state === "all" && !searchInput.value.trim()
+            ? "You haven't created any links yet. Open Links to shorten a URL."
             : "No matching URLs found. Try another search.";
 
         urlsTable.innerHTML = `
@@ -570,7 +669,16 @@ function renderUrls(urls) {
         shortUrlLink.rel = "noopener noreferrer";
         shortUrlLink.textContent = shortUrl;
 
-        shortUrlCell.appendChild(shortUrlLink);
+        const icon = document.createElement("span");
+        icon.className = "domain";
+        icon.textContent = new URL(url.original_url).hostname.replace(/^www[.]/,"").slice(0,1).toUpperCase();
+        const text = document.createElement("div");
+        text.className = "link-text";
+        const linkInfo = document.createElement("div");
+        linkInfo.className = "link-info";
+        text.append(shortUrlLink);
+        linkInfo.append(icon,text);
+        shortUrlCell.append(linkInfo);
 
         // Original URL
         const originalUrlCell = document.createElement("td");
@@ -580,7 +688,9 @@ function renderUrls(urls) {
         originalUrlDiv.className = "original-url";
         originalUrlDiv.textContent = url.original_url;
 
-        originalUrlCell.appendChild(originalUrlDiv);
+        originalUrlDiv.title = url.original_url;
+        text.append(originalUrlDiv);
+        showTrend(originalUrlCell,url);
 
         // Clicks
         const clicksCell = document.createElement("td");
@@ -590,7 +700,16 @@ function renderUrls(urls) {
         // Expiration
         const expirationCell = document.createElement("td");
 
-        expirationCell.textContent = expiration;
+        const status = document.createElement("span");
+        const expired = url.expires_at && Date.parse(url.expires_at) <= Date.now();
+        status.textContent = !url.enabled ? "Paused" : expired ? "Expired" : "Active";
+        status.className = "status " + status.textContent.toLowerCase();
+        expirationCell.append(status);
+        if (url.expires_at) {
+            const note = document.createElement("small");
+            note.textContent = expired ? new Date(url.expires_at).toLocaleString() : "Until " + expiration;
+            expirationCell.append(note);
+        } else status.title = expiration;
 
         // Actions
         const actionsCell = document.createElement("td");
@@ -607,7 +726,18 @@ function renderUrls(urls) {
         deleteButton.dataset.code = url.short_code;
         deleteButton.textContent = "Delete";
 
-        actionsCell.appendChild(copyButton);
+        const tools = document.createElement("div");
+        tools.className = "tools";
+        const menu = document.createElement("details");
+        const summary = document.createElement("summary");
+        summary.textContent = "•••";
+        summary.setAttribute("aria-label","Actions for " + url.short_code);
+        const list = document.createElement("div");
+        list.className = "menu";
+        menu.append(summary,list);
+        tools.append(copyButton,menu);
+        actionsCell.append(tools);
+        copyButton.title = "Copy short URL";
         for (const action of ["Edit", url.enabled ? "Pause" : "Resume", "QR"]) {
             const btn = document.createElement("button");
             btn.textContent = action;
@@ -628,13 +758,20 @@ function renderUrls(urls) {
                     await loadUrls();
                 } catch (error) { showMessage(error.message,"error"); }
             };
-            actionsCell.appendChild(btn);
+            if (action === "QR") {
+                const qr = btn.cloneNode(true);
+                qr.className = "qr-download";
+                qr.textContent = "↓ QR";
+                qr.onclick = btn.onclick;
+                tools.prepend(qr);
+            }
+            list.append(btn);
         }
-        actionsCell.appendChild(deleteButton);
+        list.append(deleteButton);
 
         row.appendChild(shortUrlCell);
-        row.appendChild(originalUrlCell);
         row.appendChild(clicksCell);
+        row.appendChild(originalUrlCell);
         row.appendChild(expirationCell);
         row.appendChild(actionsCell);
 
@@ -660,6 +797,7 @@ function renderClickChart(urls) {
     analyticsSelect.innerHTML = "";
 
     if (!urls || urls.length === 0) {
+        analyticsSelect.dataset.selected = "";
 
         analyticsSelect.innerHTML = `
             <option value="">No URLs available</option>
@@ -905,7 +1043,7 @@ function updateDailyChart() {
             : Math.max(8, (clicks / maxClicks) * 160);
 
         bar.style.height = `${barHeight}px`;
-        bar.style.background = "#6366f1";
+        bar.style.background = "#245adc";
         bar.style.borderRadius = "5px 5px 0 0";
         bar.style.transition = "height 0.3s ease";
 
@@ -1163,7 +1301,7 @@ labelExport();
 analyticsRange.addEventListener("change", labelExport);
 exportButton.onclick = async () => {
     const days = analyticsRange.value;
-    const params = new URLSearchParams({days, q: searchInput.value.trim()});
+    const params = new URLSearchParams({days, state, q: searchInput.value.trim()});
     try {
         const response = await apiFetch("/api/export.csv?" + params);
         if (!response.ok) throw Error();
