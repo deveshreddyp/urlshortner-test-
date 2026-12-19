@@ -40,7 +40,7 @@ from app.auth import (
 )
 
 app = FastAPI(
-    title="Linkly API",
+    title="vkurl API",
     description="URL shortener with analytics, caching and rate limiting.",
     version="2.0.0"
 )
@@ -64,6 +64,11 @@ def utc_naive_now():
 # -------------------------
 # DASHBOARD
 # -------------------------
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
 
 @app.get("/dashboard", include_in_schema=False)
 def dashboard():
@@ -173,12 +178,13 @@ def get_me(
 # BASIC HEALTH CHECK
 # -------------------------
 
+@app.head("/", include_in_schema=False)
 @app.get("/")
 def home(request: Request):
     if "text/html" in request.headers.get("accept", ""):
         return RedirectResponse("/dashboard", status_code=302)
     return {
-        "message": "Linkly API is running"
+        "message": "vkurl API is running"
     }
 
 
@@ -186,6 +192,7 @@ def home(request: Request):
 # INFRASTRUCTURE HEALTH
 # -------------------------
 
+@app.head("/health", include_in_schema=False)
 @app.get("/health")
 def health_check(
     db: Session = Depends(get_db)

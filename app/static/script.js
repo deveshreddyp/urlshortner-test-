@@ -1,6 +1,6 @@
 
 /* ============================================
-   LINKLY DASHBOARD
+   VKURL DASHBOARD
    AUTH + URL MANAGEMENT + DAILY ANALYTICS
    ============================================ */
 
@@ -161,7 +161,7 @@ function setAuthMode(registerMode) {
 
     authTitle.textContent = registerMode
         ? "Create your account"
-        : "Login to Linkly";
+        : "Login to vkurl";
 
     authSubtitle.textContent = registerMode
         ? "Create an account to manage your links."
