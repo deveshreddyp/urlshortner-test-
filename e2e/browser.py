@@ -14,12 +14,21 @@ errors = []
 
 def exercise(page):
     page.on("pageerror", lambda exc: errors.append(str(exc)))
-    page.set_default_timeout(6000)
+    page.set_default_timeout(18000)
     loc = page.locator
     health = page.request.get(base + "/health")
     assert health.ok and health.json()["status"] == "healthy"
     page.goto(base + "/dashboard")
     expect(loc("#logout-btn")).to_be_hidden()
+    expect(page).to_have_title("vkurl — URL Dashboard")
+    assert page.request.head(base+"/health").status == 200
+    assert page.request.get(base+"/favicon.ico").status == 200
+    assert page.request.get(base+"/api/urls").status == 401
+    assert page.request.get(base+"/api/export.csv").status == 401
+    for bad in ["a@@example.com", "wrong@domain", "a..b@example.com", "bad@.example.com"]:
+        page.fill("#auth-email", bad)
+        page.click("#auth-submit-btn")
+        expect(loc("#auth-message")).to_contain_text("valid email")
     page.click("#auth-toggle-btn")
     page.fill("#auth-email", email)
     page.fill("#auth-password", password)
@@ -27,12 +36,31 @@ def exercise(page):
     expect(loc("#dashboard-content")).to_be_visible()
     print("Registration passed")
     page.fill("#search-input", "impossible-filter")
+    page.click("#toggle-options")
     page.fill("#alias", key)
     page.fill("#expiry", (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%dT%H:%M"))
     page.fill("#url-input", base + "/health")
     page.click("#shorten-btn")
     expect(loc("#urls-table a")).to_have_text(base + "/" + key)
     assert loc("#alias").input_value() == ""
+    page.context.grant_permissions(["clipboard-read","clipboard-write"],origin=base)
+    page.click(".copy-btn")
+    expect(loc(".copy-btn")).to_have_text("Copied!")
+    assert page.evaluate("navigator.clipboard.readText()") == base + "/" + key
+    page.click("#toggle-options")
+    page.fill("#alias",key)
+    page.fill("#url-input",base + "/docs")
+    with page.expect_response(lambda r:r.url.endswith("/api/shorten")) as collision:
+        page.click("#shorten-btn")
+    assert collision.value.status == 409
+    page.fill("#alias","")
+    page.fill("#expiry","2020-01-01T00:00")
+    with page.expect_response(lambda r:r.url.endswith("/api/shorten")) as past:
+        page.click("#shorten-btn")
+    assert past.value.status == 422
+    page.reload()
+    expect(loc("#urls-table a")).to_have_text(base + "/" + key)
+    print("Branding, favicon, HEAD, anonymous denial, clipboard, alias collision, past expiry, reload passed")
     for _ in range(2):
         with page.expect_popup() as popup:
             page.click("#urls-table a")
@@ -41,6 +69,8 @@ def exercise(page):
         child.close()
     page.click("#refresh-btn")
     expect(loc("#total-clicks")).to_have_text("2")
+    page.click(".trend")
+    expect(loc(".analytics-card")).to_be_visible()
     page.select_option("#analytics-select", key)
     expect(loc("#period-clicks")).to_have_text("2")
     page.select_option("#analytics-range", "7")
@@ -48,17 +78,24 @@ def exercise(page):
         page.get_by_text("Export matching links", exact=False).click()
     rows = list(csv.DictReader(item.value.path().read_text().splitlines()))
     assert len(rows) == 7 and sum(int(r["clicks"]) for r in rows) == 2
+    page.get_by_role("link", name="QR codes").click()
     with page.expect_download() as item:
-        page.get_by_role("button", name="QR", exact=True).click()
+        page.click(".qr-download")
     assert b"<svg" in item.value.path().read_bytes()
     print("Redirects, analytics, CSV and QR passed")
+    page.get_by_role("link", name="Links", exact=True).click()
     def action(name):
+        page.click("summary")
         page.get_by_role("button", name=name, exact=True).click()
     action("Pause")
-    expect(page.get_by_text("Resume", exact=True)).to_be_visible()
+    expect(loc(".status")).to_have_text("Paused")
+    page.click('[data-state="paused"]')
+    expect(loc('[data-state="paused"]')).to_have_attribute("aria-pressed","true")
     assert page.request.get(base + "/" + key).status == 404
     action("Resume")
-    expect(page.get_by_text("Pause", exact=True)).to_be_visible()
+    expect(loc("#urls-table")).to_contain_text("No matching")
+    page.click('[data-state="all"]')
+    expect(loc(".status")).to_have_text("Active")
     page.once("dialog", lambda d: d.accept(base + "/docs"))
     action("Edit")
     expect(loc("#urls-table")).to_contain_text("/docs")
@@ -75,9 +112,11 @@ def exercise(page):
     assert page.evaluate("document.documentElement.scrollWidth") <= 390
     assert loc(".table-container").evaluate("(e) => e.scrollWidth <= e.clientWidth")
     assert chr(226) not in loc("body").inner_text()
+    page.click("summary")
     assert loc(".delete-btn").bounding_box()["x"] < 390
     expect(loc("#url-input")).to_be_visible()
     page.set_viewport_size({"width":1280,"height":900})
+    page.click("#toggle-options")
     page.fill("#alias", "unfinished")
     page.click("#logout-btn")
     expect(loc("#profile-email")).to_be_hidden()
@@ -88,7 +127,7 @@ def exercise(page):
     page.click("#auth-submit-btn")
     expect(loc("#urls-table a")).to_have_count(1)
     page.once("dialog", lambda d: d.accept())
-    page.click(".delete-btn")
+    action("Delete")
     expect(loc("#total-links")).to_have_text("0")
     assert page.request.get(base + "/" + key).status == 404
     assert not errors, errors

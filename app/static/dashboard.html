@@ -4,45 +4,29 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Linkly — URL Dashboard</title>
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+    <title>vkurl — URL Dashboard</title>
     <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
 
     <div class="dashboard">
 
-        <!-- Sidebar -->
-        <aside class="sidebar">
-            <div class="brand">
-                <div class="brand-icon">↗</div>
-                <span>linkly</span>
-            </div>
-
-            <nav>
-                <a href="#" class="nav-item active">
-                    <span>▦</span> Dashboard
-                </a>
-                <a href="#links" class="nav-item">
-                    <span>↗</span> My Links
-                </a>
-            </nav>
-
-            <div class="sidebar-bottom">
-                <div class="profile">
-                    <div class="avatar" id="profile-avatar">U</div>
-                    <div>
-                        <strong id="profile-email">Developer</strong>
-                        <small>Account</small>
-                    </div>
+        <header class="header">
+            <div class="wrap">
+                <a class="brand" href="#links"><img src="/static/favicon.svg" width="35" height="35" alt="">vkurl</a>
+                <nav hidden aria-label="Workspace">
+                    <a href="#links">Links</a>
+                    <a href="#analytics">Analytics</a>
+                    <a href="#qr">QR codes</a>
+                </nav>
+                <div class="sidebar-bottom" hidden>
+                    <span id="profile-avatar"></span>
+                    <span id="profile-email"></span>
+                    <button id="logout-btn">Logout</button>
                 </div>
-
-                <button id="logout-btn" class="refresh-btn"
-                        style="margin-top: 12px; width: 100%;">
-                    Logout
-                </button>
             </div>
-        </aside>
-
+        </header>
         <!-- Main Content -->
         <main class="main-content">
 
@@ -50,17 +34,28 @@
             <section id="auth-panel" class="create-card" style="display:none;">
 
                 <div class="section-heading">
-                    <h2 id="auth-title">Login to Linkly</h2>
+                    <h2 id="auth-title">Login to vkurl</h2>
                     <p id="auth-subtitle">Access your URL dashboard.</p>
                 </div>
 
-                <form id="auth-form">
+                <div id="google-section" hidden>
+                    <div id="google-button"></div>
+                    <div class="separator">or use email</div>
+                </div>
+                <form id="link-google" hidden>
+                    <label>Confirm your existing vkurl password to link Google
+                        <input type="password" id="link-password" autocomplete="current-password" required>
+                    </label>
+                    <button type="submit">Link Google and sign in</button>
+                    <button type="button" id="cancel-link">Cancel</button>
+                </form>
+                <form id="auth-form" novalidate>
 
                     <div class="input-wrapper">
                         <input
                             type="email"
                             id="auth-email"
-                            placeholder="Email address"
+                            placeholder="name@example.com" aria-label="Email address" maxlength="254" aria-describedby="auth-message"
                             autocomplete="email"
                             required
                         >
@@ -70,7 +65,7 @@
                         <input
                             type="password"
                             id="auth-password"
-                            placeholder="Password"
+                            placeholder="Password" aria-label="Password"
                             autocomplete="current-password"
                             required
                         >
@@ -83,7 +78,7 @@
 
                 </form>
 
-                <p id="auth-message"></p>
+                <p id="auth-message" role="status"></p>
 
                 <p style="margin-top:16px;">
                     <span id="auth-toggle-text">
@@ -103,78 +98,30 @@
             <!-- Dashboard -->
             <div id="dashboard-content" style="display:none;">
 
-                <!-- Topbar -->
-                <header class="topbar">
-                    <div>
-                        <h1>Dashboard</h1>
-                        <p>Manage and track your shortened links.</p>
-                    </div>
-
-                    <div class="topbar-badge">
-                        URL Shortener
-                    </div>
-                </header>
-
-                <!-- URL Creation -->
-                <section class="create-card">
-
-                    <div class="section-heading">
-                        <h2>Shorten a URL</h2>
-                        <p>Turn a long link into something simple.</p>
-                    </div>
-
-                    <div class="options">
-                    <label>Custom alias <input form="shorten-form" id="alias" placeholder="Optional" minlength="3" maxlength="20"></label>
-                    <label>Expires locally <input form="shorten-form" type="datetime-local" id="expiry"></label>
-                    </div>
+                <div class="topbar">
+                    <h1>My links</h1>
+                    <div><b id="total-links">0</b> <span id="link-unit">links</span> <span>/</span> <b id="total-clicks">0</b> total <span id="click-unit">clicks</span></div>
+                </div>
+                <section id="composer" class="create-card">
                     <form id="shorten-form">
-
-                        <div class="input-wrapper">
-                            <span class="input-icon">↗</span>
-
-                            <input
-                                type="url"
-                                id="url-input"
-                                placeholder="https://your-very-long-url.com..."
-                                required
-                            >
+                        <label class="destination">
+                            <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M10 13a5 5 0 0 0 7.4.3l3-3a5 5 0 0 0-7-7L11.7 5M14 11a5 5 0 0 0-7.4-.3l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg>
+                            <input type="url" id="url-input" aria-label="Destination URL" placeholder="Paste a long URL here" required>
+                        </label>
+                        <button type="button" id="toggle-options" aria-expanded="false" aria-controls="extras">Link options <span>⌄</span></button>
+                        <button type="submit" id="shorten-btn">Shorten <span>→</span></button>
+                        <div id="extras" hidden>
+                            <label>Custom alias<input id="alias" placeholder="Optional" minlength="3" maxlength="20"></label>
+                            <label>Expires in local time<input type="datetime-local" id="expiry"></label>
                         </div>
-
-                        <button type="submit" id="shorten-btn">
-                            Shorten URL <span>→</span>
-                        </button>
-
                     </form>
-
-                    <p id="form-message"></p>
-
                 </section>
-
-                <!-- Statistics -->
-                <section class="stats-grid">
-
-                    <div class="stat-card">
-                        <div class="stat-label">
-                            <span>Total Links</span>
-                            <span class="stat-icon">↗</span>
-                        </div>
-
-                        <h2 id="total-links">0</h2>
-                        <p>Links created</p>
-                    </div>
-
-                    <div class="stat-card">
-                        <div class="stat-label">
-                            <span>Total Clicks</span>
-                            <span class="stat-icon">⌁</span>
-                        </div>
-
-                        <h2 id="total-clicks">0</h2>
-                        <p>Across all links</p>
-                    </div>
-
-                </section>
-
+                <p role="status" id="form-message"></p>
+                <div class="toolbar">
+                    <div id="states" aria-label="Filter links"></div>
+                    <label class="search"><svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M15 15l6 6"/></svg><input type="search" id="search-input" placeholder="Search links" aria-label="Search links"></label>
+                    <button id="refresh-btn" aria-label="Refresh links" title="Refresh links">↻</button>
+                </div>
                 <!-- Daily Analytics -->
                 <section class="analytics-card">
 
@@ -192,13 +139,13 @@
                          style="display:flex; gap:12px; flex-wrap:wrap; margin-bottom:20px;">
 
                         <select
-                            id="analytics-select"
+                            id="analytics-select" aria-label="Select link"
                             style="padding:12px; flex:1; min-width:200px;">
                             <option value="">Select a link</option>
                         </select>
 
                         <select
-                            id="analytics-range"
+                            id="analytics-range" aria-label="Date range"
                             style="padding:12px; min-width:140px;">
                             <option value="7">Last 7 days</option>
                             <option value="14">Last 14 days</option>
@@ -236,75 +183,16 @@
 
                 </section>
 
-                <!-- Links Section -->
-                <section class="links-section" id="links">
 
-                    <div class="links-header">
-
-                        <div>
-                            <h2>Your links</h2>
-                            <p>Manage all your shortened URLs.</p>
-                        </div>
-
-                        <div class="links-toolbar">
-
-                            <input
-                                type="search"
-                                id="search-input"
-                                placeholder="Search links..."
-                            >
-
-                            <button
-                                class="refresh-btn"
-                                id="refresh-btn">
-                                ↻ Refresh
-                            </button>
-
-                        </div>
-
-                    </div>
-
-                    <!-- URL Table -->
-                    <div class="table-container">
-
-                        <table>
-
-                            <thead>
-                                <tr>
-                                    <th>Short URL</th>
-                                    <th>Original URL</th>
-                                    <th>Clicks</th>
-                                    <th>Expiration</th>
-                                    <th>Actions</th>
-                                </tr>
-                            </thead>
-
-                            <tbody id="urls-table">
-                                <tr>
-                                    <td colspan="5" class="empty-state">
-                                        Your links will appear here.
-                                    </td>
-                                </tr>
-                            </tbody>
-
-                        </table>
-
-                    </div>
-
-                </section>
-
-                <!-- Footer -->
-                <footer>
-                    Linkly <span>•</span> Built with FastAPI
-                </footer>
-
+                <div class="table-container">
+                    <table>
+                        <thead><tr><th>Link / Destination</th><th>Clicks</th><th>7 days</th><th>Status</th><th aria-label="Actions"></th></tr></thead>
+                        <tbody id="urls-table"></tbody>
+                    </table>
+                </div>
             </div>
-
         </main>
-
     </div>
-
-    <script src="/static/script.js"></script>
-
+    <script src="/static/script.js?v=google1"></script>
 </body>
 </html>

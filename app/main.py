@@ -40,15 +40,18 @@ from app.auth import (
 )
 
 app = FastAPI(
-    title="Linkly API",
+    title="vkurl API",
     description="URL shortener with analytics, caching and rate limiting.",
     version="2.0.0"
 )
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-from app.manage import router, matching, public_base
+from app.manage import router, matching, public_base, LinkState, filter_state
 from fastapi import Response
+from app.google_login import google_router
+from app.schemas import normalize_email
+app.include_router(google_router)
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -64,6 +67,11 @@ def utc_naive_now():
 # -------------------------
 # DASHBOARD
 # -------------------------
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return FileResponse(STATIC_DIR / "favicon.svg", media_type="image/svg+xml")
+
 
 @app.get("/dashboard", include_in_schema=False)
 def dashboard():
@@ -109,6 +117,9 @@ def register_user(
         db.commit()
         db.refresh(user)
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Email already registered")
     except SQLAlchemyError:
         db.rollback()
         logger.exception("DATABASE ERROR | Registration failed")
@@ -134,7 +145,10 @@ def login_user(
         raise HTTPException(429, "Try again later", headers={"Retry-After": "60"})
 
 
-    email = form_data.username.strip().lower()
+    try:
+        email = normalize_email(form_data.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     user = db.query(User).filter(
         User.email == email
@@ -142,6 +156,7 @@ def login_user(
 
     if (
         user is None
+        or not user.hashed_password
         or not verify_password(
             form_data.password,
             user.hashed_password
@@ -173,12 +188,13 @@ def get_me(
 # BASIC HEALTH CHECK
 # -------------------------
 
+@app.head("/", include_in_schema=False)
 @app.get("/")
 def home(request: Request):
     if "text/html" in request.headers.get("accept", ""):
         return RedirectResponse("/dashboard", status_code=302)
     return {
-        "message": "Linkly API is running"
+        "message": "vkurl API is running"
     }
 
 
@@ -186,6 +202,7 @@ def home(request: Request):
 # INFRASTRUCTURE HEALTH
 # -------------------------
 
+@app.head("/health", include_in_schema=False)
 @app.get("/health")
 def health_check(
     db: Session = Depends(get_db)
@@ -241,6 +258,7 @@ def health_check(
 def list_urls(
     response: Response,
     q: str = "",
+    state: LinkState = "all",
     offset: int = Query(0, ge=0),
     limit: int = Query(25, ge=1, le=100),
     db: Session = Depends(get_db),
@@ -249,14 +267,36 @@ def list_urls(
 
     account = db.query(URL).filter(URL.user_id == current_user.id)
     total, clicks = account.with_entities(func.count(URL.id), func.sum(URL.click_count)).one()
-    results = matching(account, q)
+    searched = matching(account, q)
+    count, paused, expired = searched.with_entities(
+        func.count(URL.id),
+        func.count(URL.id).filter(~URL.enabled),
+        func.count(URL.id).filter(URL.enabled, URL.expires_at <= func.now()),
+    ).one()
+    counts = {"all": count, "active": count - paused - expired, "paused": paused, "expired": expired}
+    for key, value in counts.items():
+        response.headers["X-Count-" + key] = str(value)
+    results = filter_state(searched, state)
     response.headers["X-Account-Links"] = str(total)
     response.headers["X-Account-Clicks"] = str(clicks or 0)
-    response.headers["X-Matching-Links"] = str(results.count() if q.strip() else total)
+    response.headers["X-Matching-Links"] = str(counts[state])
     records = results.order_by(URL.id.desc()).offset(offset).limit(limit).all()
 
+    # One grouped query for the current page, including zero-click days.
+    start = datetime.now(timezone.utc).date() - timedelta(days=6)
+    week = {url.id: [0] * 7 for url in records}
+    if records:
+        day = func.date(ClickEvent.clicked_at)
+        rows = db.query(ClickEvent.url_id, day, func.count(ClickEvent.id)).filter(
+            ClickEvent.url_id.in_(list(week)),
+            ClickEvent.clicked_at >= start,
+            ClickEvent.clicked_at < start + timedelta(days=7),
+        ).group_by(ClickEvent.url_id, day)
+        for link_id, date, clicks_today in rows:
+            week[link_id][(date - start).days] = clicks_today
+
     return [
-        URLDashboardItem(enabled=url.enabled,
+        URLDashboardItem(enabled=url.enabled, week=week[url.id],
             short_code=url.short_code,
             original_url=url.original_url,
             total_clicks=url.click_count,

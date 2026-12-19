@@ -65,7 +65,7 @@ def test_expired_url(auth_client):
 def test_home(test_client):
     response = test_client.get("/")
     assert response.status_code == 200
-    assert response.json() == {"message": "Linkly API is running"}
+    assert response.json() == {"message": "vkurl API is running"}
 
 
 def test_dashboard_stylesheet_is_served(test_client):
@@ -154,3 +154,8 @@ def test_redirect_expired_url(auth_client, test_db):
     print("RESPONSE BODY:", response.text)
 
     assert response.status_code == 410
+def test_vkurl_brand_and_health(test_client):
+    assert "<title>vkurl" in test_client.get("/dashboard").text
+    assert test_client.get("/favicon.ico").headers["content-type"].startswith("image/svg+xml")
+    assert test_client.head("/health").status_code == 200
+    assert test_client.head("/").status_code == 200

@@ -30,9 +30,11 @@ class User(Base):
         index=True
     )
 
-    hashed_password: Mapped[str] = mapped_column(
+    google_sub: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    hashed_password: Mapped[str | None] = mapped_column(
         String(255),
-        nullable=False
+        nullable=True
     )
 
     created_at: Mapped[datetime] = mapped_column(

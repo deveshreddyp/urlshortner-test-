@@ -24,6 +24,7 @@ services:
     environment:
       JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set a random JWT key}
       DATABASE_URL: postgresql+psycopg://postgres:${POSTGRES_PASSWORD}@db/linkly
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
       REDIS_URL: redis://redis:6379/0
     depends_on:
       db: {condition: service_healthy}

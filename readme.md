@@ -1,35 +1,88 @@
-# Linkly
-Run the FastAPI dashboard backed by PostgreSQL 17 and Redis.
+# vkurl
 
-## Local launch
-With Docker Desktop running, open PowerShell in this folder. For a new installation only, generate a fresh .env in an empty configuration directory using the following command from the project root.
+[![Build and browser tests](https://github.com/varun20102005/urlshortner/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/varun20102005/urlshortner/actions/workflows/test.yml)
 
-    python -c "import secrets; print('JWT_SECRET_KEY='+secrets.token_hex(32),'POSTGRES_PASSWORD='+secrets.token_hex(24),sep=chr(10),file=open('.env','x'))"
-    docker compose up --build --wait
+[Open vkurl](https://vkurl.onrender.com) · [Dashboard](https://vkurl.onrender.com/dashboard) · [API explorer](https://vkurl.onrender.com/docs) · [Service health](https://vkurl.onrender.com/health)
 
-Open http://127.0.0.1:8000/dashboard and register. Use /docs for API schemas and /health for dependency checks. Stop with docker compose down. The named PostgreSQL volume persists. Keep .env private and retain the password across restarts.
+Shorten a URL, share it as a link or QR code, and track daily clicks. Each account has its own workspace. Anyone with an active short link can follow it without signing in.
 
-For native development install requirements.txt with Python 3.11 or 3.12. Set DATABASE_URL (postgresql+psycopg), REDIS_URL and JWT_SECRET_KEY in the process environment. Run python -m app.migrate then uvicorn app.main:app. The migration supports fresh databases and the supplied v2 schema with user ownership. Back up existing data before upgrading.
+![Desktop dashboard with a short link, click trend and management controls](docs/images/desktop.png)
 
-## Link management
-POST /api/auth/register with email and password, then POST /api/auth/login with form username (email) and password. Send the returned bearer token on management requests. GET /api/auth/me checks identity.
+## Using vkurl
 
-POST /api/shorten takes url, optional expires_at with timezone and optional alias (3 to 20 characters, alphanumeric first, then letters, digits, hyphens or underscores). Aliases are case sensitive. Conflicts return 409. Creation allows five requests per IP per minute. Registration and login each allow 15 per IP per minute. Limits fail open during Redis outages.
+1. Choose **Continue with Google** or register with an email address and password. If the same email already has a password account, enter your existing **vkurl password** to link Google.
+2. Paste an HTTP or HTTPS destination. Leave the alias blank for a generated Base62 code or choose 3–20 letters, digits, underscores or hyphens starting with a letter or digit. Optionally set a future expiry.
+3. Copy the link or download an SVG from **QR codes**. Editing the destination keeps the printed code useful. Pause and resume a link, or delete it permanently.
+4. Search by destination or code, filter by active, paused or expired status, and page through results. Refresh the dashboard to see counts and seven-day trends.
+5. Open **Analytics** for daily clicks over 7, 14 or 30 days. CSV export includes all matching links across pages, with zero-click days included. Dates use UTC. Counts measure redirects, so repeated visits count separately.
 
-GET /api/urls accepts offset, limit (default 25, maximum 100) and q for case-insensitive literal search across codes and destinations. X-Account-Links and X-Account-Clicks give lifetime totals. X-Matching-Links counts filtered links. GET, PATCH or DELETE /api/urls/{code} reads, changes or removes a link. PATCH accepts url and enabled. Download an SVG from GET /api/urls/{code}/qr. GET /api/analytics/{code} gives totals and /advanced adds daily UTC counts. GET /api/export.csv accepts q and days (7, 14 or 30, default 30). It includes every matching owned code across pages, one row per UTC date through today, including zero clicks. Public GET /{code} redirects with 302, returns 404 for missing or paused codes and 410 after expiry.
+## Screenshots
 
-## Testing
-Use a dedicated disposable PostgreSQL database named url_shortener_test. Set TEST_DATABASE_URL to its psycopg URL. The suite clears its users, links and events. Redis is simulated in memory with Lua enabled.
+Captured on the live site with a temporary test account. The sample link was deleted after testing.
 
-    pip install -r requirements-dev.txt
-    python -m pytest -q
-    node --check app/static/script.js
+| Sign in | Mobile links |
+| --- | --- |
+| <img src="docs/images/login.png" alt="Google and email login" width="600"> | <img src="docs/images/mobile.png" alt="Mobile link controls" width="240"> |
 
-## Release boundaries
-The dashboard requests ten links per page. The analytics dropdown shows links on the current page. Search to locate a specific link. Browser tokens remain in local storage. Before public hosting configure TLS, trusted host and proxy handling, secret management, monitoring, backups and restore tests. Check rate limits behind the proxy. Run the CI container smoke check and verify redirects and QR scans using the intended domain.
+![Daily click report for a test link](docs/images/analytics.png)
 
-## Live browser checks
-On Windows with Docker Desktop, Python, Chrome and Python Playwright installed, run ./Run-Linkly.ps1 from PowerShell. It generates .env only if missing, starts the linkly Compose project, checks both services and runs e2e/browser.py. The test creates a unique account and deletes its test link on success. Use a development stack. The stack remains running. Stop it with docker compose -p linkly down. Keep .env private.
+## Run locally
 
-## Render deployment
-Create a free Neon project near Singapore and use the direct PostgreSQL URL with SSL enabled. In Render, select New Blueprint, repository varun20102005/urlshortner and branch codex/linkly-deployment. Enter the direct URL as DATABASE_URL in Render only. The blueprint creates a free Docker web service and a private free Key Value instance. Verify /health and open the root page. The cache is disposable. PostgreSQL holds persistent data. Free plans have quotas and cold starts. Keep independent backups.
+Install Docker with Compose and Python. Run these commands from the directory where you want the new checkout.
+
+```sh
+git clone https://github.com/varun20102005/urlshortner.git
+cd urlshortner
+python -c "import secrets; print('JWT_SECRET_KEY='+secrets.token_hex(32)); print('POSTGRES_PASSWORD='+secrets.token_hex(24))" > .env
+docker compose up --build --wait
+```
+
+Open [localhost:8000/dashboard](http://localhost:8000/dashboard). Compose starts PostgreSQL 17, Redis 7 and the FastAPI container. The container applies migrations before starting Uvicorn. Run `docker compose down` to stop the stack while preserving the database volume. Keep `.env` private and reuse its values on restarts.
+
+### Configuration
+
+| Variable | Purpose |
+| --- | --- |
+| `JWT_SECRET_KEY` | Private random signing key shared by API instances |
+| `POSTGRES_PASSWORD` | Local Compose database password, use random hex |
+| `DATABASE_URL` | PostgreSQL connection for the API, supplied by Compose or the host |
+| `REDIS_URL` | Redis-compatible connection for caching and rate limits |
+| `JWT_ACCESS_TOKEN_EXPIRE_MINUTES` | Access token lifetime, defaults to 30 minutes |
+| `GOOGLE_CLIENT_ID` | Optional public web client ID for a custom origin |
+
+For development without Docker, use Python 3.12, install `pip install -r requirements.txt`, and set `DATABASE_URL`, `REDIS_URL` and `JWT_SECRET_KEY` in the process environment. Run `python -m app.migrate` followed by `uvicorn app.main:app --reload`.
+
+### Google and email authentication
+
+The hosted dashboard uses Google Identity Services. For another deployment, create a Web application client in Google Auth Platform, register the exact JavaScript origin (for example `http://localhost:8000`), and set `GOOGLE_CLIENT_ID` for the API. With Compose, add it to `.env` and recreate the API container. No Google client secret is needed. The built-in public ID is offered only on the vkurl Render hostname.
+
+The API verifies the Google ID token, audience, verified email and browser nonce. It associates accounts by Google subject. Email registration and login validate address syntax in the browser and API. Password registration does not verify mailbox ownership. Passwords are hashed with Argon2. The dashboard keeps the session JWT in local storage and removes it on logout.
+
+## API guide
+
+Use the interactive [OpenAPI documentation](https://vkurl.onrender.com/docs) for schemas. Send `Authorization: Bearer <token>` for account and link management.
+
+| Method and path | Result |
+| --- | --- |
+| `POST /api/auth/register`, `POST /api/auth/login` | Email account creation and sign-in |
+| `GET /api/auth/google/config`, `POST /api/auth/google` | Start Google sign-in and exchange the credential |
+| `GET /api/auth/me` | Current account |
+| `POST /api/shorten`, `GET /api/urls` | Create and list links |
+| `GET`, `PATCH`, `DELETE /api/urls/{code}` | Inspect, edit, pause, resume or remove a link |
+| `GET /api/urls/{code}/qr` | SVG QR code |
+| `GET /api/analytics/{code}`, `GET /api/analytics/{code}/advanced` | Click summaries and time series |
+| `GET /api/export.csv` | Filter by `q`, `state` and `days` |
+| `GET /{code}` | Public 302 redirect, 404 for missing or paused links, 410 for expired links |
+| `GET /health` | API, database and cache checks |
+
+## Deployment and tests
+
+The live stack uses Render, Neon PostgreSQL and Render Key Value. See [render.yaml](render.yaml) for service definitions. The deployment branch is `codex/linkly-deployment`. Allow extra time for the first request after an idle period.
+
+PostgreSQL checks link state, increments counters atomically and records timestamped click events. Redis caches destinations for up to five minutes. The API checks cached values against PostgreSQL before redirecting. Per-IP limits allow five shortening requests per minute and 15 per minute per authentication endpoint. Redis outages can disable rate limiting.
+
+[GitHub Actions](.github/workflows/test.yml) runs pytest, JavaScript syntax checks, the Docker stack and Chromium tests. It also checks PostgreSQL readiness and Redis command activity. Google identity tests simulate token verification so CI needs no personal Google account.
+
+For local tests, install `pip install -r requirements-dev.txt playwright` and `python -m playwright install chromium`. Point `TEST_DATABASE_URL` at a **disposable PostgreSQL database** named `url_shortener_test` before running `python -m pytest -q`. With the local stack running, `python e2e/browser.py` creates a unique account, exercises link management and removes the sample link. Set `LINKLY_SCREENSHOTS` to an existing output directory to capture desktop and mobile views.
+
+[License](LICENSE)

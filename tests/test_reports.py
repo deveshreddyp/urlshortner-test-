@@ -39,3 +39,24 @@ def test_reports(auth_client, test_db):
 
 def test_private_export(test_client):
     assert test_client.get("/api/export.csv").status_code == 401
+
+
+def test_status_and_trends(auth_client, test_db):
+    c = auth_client
+    for code in ["active-link", "paused-link", "expired-link"]:
+        assert c.post("/api/shorten", json={"url":"https://example.org/", "alias":code}).status_code == 201
+    assert c.get("/active-link", follow_redirects=False).status_code == 302
+    assert c.patch("/api/urls/paused-link", json={"enabled":False}).is_success
+    test_db.query(URL).filter_by(short_code="expired-link").one().expires_at = datetime.now(timezone.utc) - timedelta(days=1)
+    test_db.commit()
+    for state in ["active", "paused", "expired"]:
+        r = c.get("/api/urls",params={"state":state})
+        assert r.headers["x-count-all"] == "3"
+        assert r.headers["x-matching-links"] == "1"
+        item, = r.json()
+        assert item["short_code"] == state + "-link"
+        assert item["week"] == [0]*6 + [int(state == "active")]
+        rows = list(csv.DictReader(c.get("/api/export.csv",params={"days":7,"state":state}).text.splitlines()))
+        assert [row["short_code"] for row in rows] == [item["short_code"]]*7
+        assert [int(row["clicks"]) for row in rows] == item["week"]
+    assert c.get("/api/urls?state=other").status_code == 422

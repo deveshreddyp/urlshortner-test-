@@ -3,6 +3,17 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, HttpUrl, field_validator
 
 
+from email_validator import EmailNotValidError, validate_email
+
+
+def normalize_email(value: str) -> str:
+    try:
+        result = validate_email(value.strip().lower(), check_deliverability=False, allow_smtputf8=False)
+    except EmailNotValidError:
+        raise ValueError("Enter a valid email address, such as name@example.com.") from None
+    return result.normalized
+
+
 class UserCreate(BaseModel):
     email: str
     password: str
@@ -10,12 +21,7 @@ class UserCreate(BaseModel):
     @field_validator("email")
     @classmethod
     def validate_email(cls, value):
-        value = value.strip().lower()
-
-        if "@" not in value or value.endswith("@"):
-            raise ValueError("Invalid email address")
-
-        return value
+        return normalize_email(value)
 
     @field_validator("password")
     @classmethod
@@ -96,6 +102,7 @@ class URLDetailResponse(BaseModel):
 
 
 class URLDashboardItem(BaseModel):
+    week: list[int]
     enabled: bool
     short_code: str
     original_url: str
