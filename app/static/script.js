@@ -1,4 +1,40 @@
 
+/* ============================================
+   LINKLY DASHBOARD
+   AUTH + URL MANAGEMENT + DAILY ANALYTICS
+   ============================================ */
+
+const TOKEN_KEY = "linkly_access_token";
+
+let allUrls = [];
+let matchingCount = 0, requestVersion = 0;
+let isRegisterMode = false;
+let currentDailyClicks = [];
+
+// ============================================
+// AUTH ELEMENTS
+// ============================================
+
+const authPanel = document.getElementById("auth-panel");
+const authForm = document.getElementById("auth-form");
+const authEmail = document.getElementById("auth-email");
+const authPassword = document.getElementById("auth-password");
+const authMessage = document.getElementById("auth-message");
+const authTitle = document.getElementById("auth-title");
+const authSubtitle = document.getElementById("auth-subtitle");
+const authSubmitBtn = document.getElementById("auth-submit-btn");
+const authToggleBtn = document.getElementById("auth-toggle-btn");
+const authToggleText = document.getElementById("auth-toggle-text");
+
+const dashboardContent = document.getElementById("dashboard-content");
+const logoutBtn = document.getElementById("logout-btn");
+const profileEmail = document.getElementById("profile-email");
+const profileAvatar = document.getElementById("profile-avatar");
+
+// ============================================
+// DASHBOARD ELEMENTS
+// ============================================
+
 const form = document.getElementById("shorten-form");
 const urlInput = document.getElementById("url-input");
 const formMessage = document.getElementById("form-message");
@@ -11,204 +47,524 @@ const refreshBtn = document.getElementById("refresh-btn");
 const totalLinksElement = document.getElementById("total-links");
 const totalClicksElement = document.getElementById("total-clicks");
 
-const clickChart = document.getElementById("click-chart");
+const analyticsSelect = document.getElementById("analytics-select");
+const dailyAnalytics = document.getElementById("daily-analytics");
+const analyticsRange = document.getElementById("analytics-range");
 
-let allUrls = [];
+const periodClicks = document.getElementById("period-clicks");
+const periodAverage = document.getElementById("period-average");
 
-// -----------------------------
-// Validate HTML Elements
-// -----------------------------
 
-const requiredElements = {
-    form,
-    urlInput,
-    formMessage,
-    shortenBtn,
-    urlsTable,
-    searchInput,
-    refreshBtn,
-    totalLinksElement,
-    totalClicksElement,
-    clickChart
-};
+// ============================================
+// AUTH HELPERS
+// ============================================
 
-const missingElements = Object.entries(requiredElements)
-    .filter(([name, element]) => element === null)
-    .map(([name]) => name);
-
-if (missingElements.length > 0) {
-    console.error("Missing HTML elements:", missingElements);
+function getToken() {
+    return localStorage.getItem(TOKEN_KEY);
 }
 
-// -----------------------------
-// Create Short URL
-// -----------------------------
+function saveToken(token) {
+    localStorage.setItem(TOKEN_KEY, token);
+}
 
-if (form) {
-    form.addEventListener("submit", async (e) => {
-        e.preventDefault();
+function clearToken() {
+    localStorage.removeItem(TOKEN_KEY);
+    requestVersion++;
+    allUrls = [];
+    pageIndex = 0;
+    currentDailyClicks = [];
+    searchInput.value = "";
+    urlInput.form.reset();
+    authForm.reset();
+    profileEmail.textContent = "Signed out";
+    profileAvatar.textContent = "U";
+    formMessage.textContent = "";
+    analyticsSelect.replaceChildren();
+    analyticsSelect.dataset.selected = "";
+    dailyAnalytics.replaceChildren();
+    pager.replaceChildren();
+    urlsTable.replaceChildren();
+    for (const element of [totalLinksElement,totalClicksElement,periodClicks,periodAverage]) {
+        element.textContent = "0";
+    }
+}
 
-        const originalUrl = urlInput.value.trim();
 
-        if (!originalUrl) {
-            showMessage("Please enter a URL.", "error");
-            return;
-        }
+function showAuthPanel(message = "") {
 
-        shortenBtn.disabled = true;
-        shortenBtn.textContent = "Creating...";
+    logoutBtn.closest(".sidebar-bottom").hidden = true;
+    authPanel.style.display = "block";
+    dashboardContent.style.display = "none";
 
-        try {
-            const response = await fetch("/api/shorten", {
+    if (message) {
+        showAuthMessage(message, "error");
+    }
+}
+
+
+function showDashboard() {
+
+    logoutBtn.closest(".sidebar-bottom").hidden = false;
+    authPanel.style.display = "none";
+    dashboardContent.style.display = "block";
+}
+
+
+function showAuthMessage(message, type = "info") {
+
+    authMessage.textContent = message;
+    authMessage.className = `ui-message ${type}`;
+}
+
+
+function showMessage(message, type = "info") {
+
+    if (!formMessage) return;
+
+    formMessage.textContent = message;
+    formMessage.className = `ui-message ${type}`;
+}
+
+
+// ============================================
+// ERROR HELPER
+// ============================================
+
+function getErrorMessage(data, fallback = "Something went wrong.") {
+
+    if (!data || !data.detail) {
+        return fallback;
+    }
+
+    if (Array.isArray(data.detail)) {
+
+        return data.detail
+            .map(error => error.msg || "Invalid input")
+            .join(", ");
+    }
+
+    if (typeof data.detail === "string") {
+        return data.detail;
+    }
+
+    return fallback;
+}
+
+
+// ============================================
+// AUTH MODE
+// ============================================
+
+function setAuthMode(registerMode) {
+
+    isRegisterMode = registerMode;
+
+    authTitle.textContent = registerMode
+        ? "Create your account"
+        : "Login to Linkly";
+
+    authSubtitle.textContent = registerMode
+        ? "Create an account to manage your links."
+        : "Access your URL dashboard.";
+
+    authSubmitBtn.textContent = registerMode
+        ? "Register"
+        : "Login";
+
+    authToggleText.textContent = registerMode
+        ? "Already have an account?"
+        : "Don't have an account?";
+
+    authToggleBtn.textContent = registerMode
+        ? "Login"
+        : "Register";
+
+    authPassword.autocomplete = registerMode
+        ? "new-password"
+        : "current-password";
+
+    showAuthMessage("", "info");
+}
+
+
+// ============================================
+// AUTH TOGGLE
+// ============================================
+
+authToggleBtn.addEventListener("click", () => {
+
+    setAuthMode(!isRegisterMode);
+
+});
+
+
+// ============================================
+// REGISTER / LOGIN
+// ============================================
+
+authForm.addEventListener("submit", async (e) => {
+
+    e.preventDefault();
+
+    const email = authEmail.value.trim().toLowerCase();
+    const password = authPassword.value;
+
+    authSubmitBtn.disabled = true;
+    authSubmitBtn.textContent = "Please wait...";
+
+    try {
+
+        // REGISTER
+        if (isRegisterMode) {
+
+            const registerResponse = await fetch("/api/auth/register", {
                 method: "POST",
                 headers: {
                     "Content-Type": "application/json"
                 },
                 body: JSON.stringify({
-                    url: originalUrl
+                    email: email,
+                    password: password
                 })
             });
 
-            const data = await response.json();
+            const registerData = await registerResponse.json();
 
-            if (!response.ok) {
-                throw new Error(data.detail || "Failed to shorten URL.");
+            if (!registerResponse.ok) {
+
+                throw new Error(
+                    getErrorMessage(
+                        registerData,
+                        "Registration failed."
+                    )
+                );
             }
-
-            showMessage(
-                `Short URL created: ${window.location.origin}/${data.short_code}`,
-                "success"
-            );
-
-            urlInput.value = "";
-
-            await loadUrls();
-
-        } catch (error) {
-            showMessage(error.message, "error");
-        } finally {
-            shortenBtn.disabled = false;
-            shortenBtn.innerHTML = 'Shorten URL <span>→</span>';
         }
+
+        // LOGIN
+        const loginData = new URLSearchParams();
+
+        loginData.append("username", email);
+        loginData.append("password", password);
+
+        const loginResponse = await fetch("/api/auth/login", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/x-www-form-urlencoded"
+            },
+            body: loginData
+        });
+
+        const loginResult = await loginResponse.json();
+
+        if (!loginResponse.ok) {
+
+            throw new Error(
+                getErrorMessage(
+                    loginResult,
+                    "Login failed."
+                )
+            );
+        }
+
+        saveToken(loginResult.access_token);
+
+        authPassword.value = "";
+
+        await initializeDashboard();
+
+    } catch (error) {
+
+        showAuthMessage(error.message, "error");
+
+    } finally {
+
+        authSubmitBtn.disabled = false;
+
+        authSubmitBtn.textContent = isRegisterMode
+            ? "Register"
+            : "Login";
+    }
+});
+
+
+// ============================================
+// AUTHENTICATED API HELPER
+// ============================================
+
+async function apiFetch(url, options = {}) {
+
+    const token = getToken();
+
+    if (!token) {
+        throw new Error("Please login first.");
+    }
+
+    const headers = {
+        ...(options.headers || {}),
+        "Authorization": `Bearer ${token}`
+    };
+
+    const response = await fetch(url, {
+        ...options,
+        headers
     });
+
+    if (response.status === 401) {
+
+        clearToken();
+
+        showAuthPanel(
+            "Session expired. Please login again."
+        );
+
+        throw new Error("Session expired.");
+    }
+
+    return response;
 }
 
-// -----------------------------
-// Messages
-// -----------------------------
 
-function showMessage(message, type) {
-    if (!formMessage) return;
+// ============================================
+// INITIALIZE DASHBOARD
+// ============================================
 
-    formMessage.textContent = message;
+async function initializeDashboard() {
 
-    formMessage.style.color =
-        type === "error" ? "#dc2626" : "#16a34a";
-}
-
-// -----------------------------
-// Load URLs
-// -----------------------------
-
-async function loadUrls() {
     try {
-        const response = await fetch("/api/urls");
+
+        const response = await apiFetch("/api/auth/me");
 
         if (!response.ok) {
-            throw new Error(`Failed to load URLs: ${response.status}`);
+            throw new Error("Unable to verify account.");
         }
 
-        allUrls = await response.json();
+        const user = await response.json();
+
+        profileEmail.textContent = user.email;
+
+        profileAvatar.textContent = user.email
+            .charAt(0)
+            .toUpperCase();
+
+        showDashboard();
+
+        await loadUrls();
+
+    } catch (error) {
+
+        console.error("Dashboard initialization:", error);
+
+        if (error.message === "Session expired.") {
+            return;
+        }
+
+        // Don't discard a token for temporary network errors.
+        showAuthPanel(error.message);
+    }
+}
+
+
+// ============================================
+// LOGOUT
+// ============================================
+
+logoutBtn.addEventListener("click", () => {
+
+    clearToken();
+
+    setAuthMode(false);
+    showAuthPanel();
+    showAuthMessage("Logged out successfully.", "success");
+});
+
+
+// ============================================
+// CREATE SHORT URL
+// ============================================
+
+form.addEventListener("submit", async (e) => {
+
+    e.preventDefault();
+
+    const originalUrl = urlInput.value.trim();
+
+    if (!originalUrl) {
+        showMessage("Please enter a URL.", "error");
+        return;
+    }
+
+    shortenBtn.disabled = true;
+    shortenBtn.textContent = "Creating...";
+
+    try {
+
+        const response = await apiFetch("/api/shorten", {
+            method: "POST",
+            headers: {
+                "Content-Type": "application/json"
+            },
+            body: JSON.stringify({
+                url: originalUrl,
+                alias: document.querySelector("#alias").value.trim() || null,
+                expires_at: document.querySelector("#expiry").value ? new Date(document.querySelector("#expiry").value).toISOString() : null
+            })
+        });
+
+        const data = await response.json();
+
+        if (!response.ok) {
+
+            throw new Error(
+                getErrorMessage(
+                    data,
+                    "Failed to shorten URL."
+                )
+            );
+        }
+
+        showMessage(
+            `Short URL created: ${window.location.origin}/${data.short_code}`,
+            "success"
+        );
+
+        urlInput.form.reset();
+        pageIndex = 0;
+        searchInput.value = "";
+
+        await loadUrls();
+
+    } catch (error) {
+
+        showMessage(error.message, "error");
+
+    } finally {
+
+        shortenBtn.disabled = false;
+        shortenBtn.innerHTML = 'Shorten URL <span>→</span>';
+    }
+});
+
+
+// ============================================
+// LOAD URLS
+// ============================================
+
+async function loadUrls() {
+    const version = ++requestVersion;
+
+    if (urlsTable) {
+
+        urlsTable.innerHTML = `
+            <tr>
+                <td colspan="5" class="loading-state">
+                    <span class="loading-spinner"></span>
+                    Loading your links...
+                </td>
+            </tr>
+        `;
+    }
+
+    try {
+
+        const params = new URLSearchParams({offset: pageIndex * 10, limit: 10, q: searchInput.value.trim()});
+        const response = await apiFetch("/api/urls?" + params);
+
+        if (!response.ok) {
+            throw new Error("Failed to load URLs.");
+        }
+
+        const items = await response.json();
+        if (version !== requestVersion) return;
+        matchingCount = Number(response.headers.get("X-Matching-Links"));
+        if (!items.length && pageIndex > 0) {
+            pageIndex = Math.max(0, Math.ceil(matchingCount / 10) - 1);
+            return loadUrls();
+        }
+        totalLinksElement.textContent = response.headers.get("X-Account-Links");
+        totalClicksElement.textContent = response.headers.get("X-Account-Clicks");
+        allUrls = items;
 
         renderUrls(allUrls);
 
     } catch (error) {
+
+        if (version !== requestVersion) return;
         console.error("Load URLs error:", error);
 
         if (urlsTable) {
+
             urlsTable.innerHTML = `
                 <tr>
                     <td colspan="5" class="empty-state">
-                        Unable to load URLs.
+                        Unable to load your links.
+                        Please try refreshing.
                     </td>
                 </tr>
             `;
         }
-
-        if (totalLinksElement) {
-            totalLinksElement.textContent = "0";
-        }
-
-        if (totalClicksElement) {
-            totalClicksElement.textContent = "0";
-        }
-
-        if (clickChart) {
-            renderClickChart([]);
-        }
     }
 }
 
-// -----------------------------
-// Render Dashboard
-// -----------------------------
+
+// ============================================
+// RENDER URL TABLE + SUMMARY
+// ============================================
 
 function renderUrls(urls) {
-    if (!urlsTable) {
-        console.error("Cannot render URLs: urls-table is missing.");
-        return;
-    }
 
-    if (totalLinksElement) {
-        totalLinksElement.textContent = allUrls.length;
-    }
+    if (!urlsTable) return;
 
-    const totalClicks = allUrls.reduce(
-        (total, url) => total + (url.total_clicks || 0),
-        0
-    );
-
-    if (totalClicksElement) {
-        totalClicksElement.textContent = totalClicks;
-    }
-
-    if (clickChart) {
-        renderClickChart(allUrls);
-    }
-
-    const searchTerm = searchInput
-        ? searchInput.value.toLowerCase().trim()
-        : "";
-
-    const filteredUrls = urls.filter(url =>
-        url.short_code.toLowerCase().includes(searchTerm) ||
-        url.original_url.toLowerCase().includes(searchTerm)
-    );
-
+    renderClickChart(urls);
+    const filteredUrls = urls;
+    // Empty state
+    pager.textContent = "";
     if (filteredUrls.length === 0) {
+
+        const message = !searchInput.value.trim()
+            ? "You haven't created any links yet. Create your first URL above!"
+            : "No matching URLs found. Try another search.";
+
         urlsTable.innerHTML = `
             <tr>
                 <td colspan="5" class="empty-state">
-                    No URLs found.
+                    ${message}
                 </td>
             </tr>
         `;
+
         return;
     }
 
     urlsTable.innerHTML = "";
 
+    const pages = Math.ceil(matchingCount / 10);
+    pageIndex = Math.min(pageIndex,pages - 1);
+    pager.textContent = "";
+    for (const [label,step] of [["Previous",-1],["Next",1]]) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        button.disabled = pageIndex + step < 0 || pageIndex + step >= pages;
+        button.onclick = () => {pageIndex += step;loadUrls();};
+        pager.append(button);
+    }
+    pager.prepend("Page " + (pageIndex+1) + " of " + pages + " ");
+    pager.append(exportButton);
     filteredUrls.forEach(url => {
+
         const row = document.createElement("tr");
 
         const shortUrl =
             `${window.location.origin}/${url.short_code}`;
 
-        const expiration = getExpirationStatus(url.expires_at);
+        const expiration =
+            getExpirationStatus(url.expires_at);
 
+        // Short URL
         const shortUrlCell = document.createElement("td");
 
         const shortUrlLink = document.createElement("a");
+
         shortUrlLink.href = shortUrl;
         shortUrlLink.target = "_blank";
         shortUrlLink.rel = "noopener noreferrer";
@@ -216,33 +572,64 @@ function renderUrls(urls) {
 
         shortUrlCell.appendChild(shortUrlLink);
 
+        // Original URL
         const originalUrlCell = document.createElement("td");
 
         const originalUrlDiv = document.createElement("div");
+
         originalUrlDiv.className = "original-url";
         originalUrlDiv.textContent = url.original_url;
 
         originalUrlCell.appendChild(originalUrlDiv);
 
+        // Clicks
         const clicksCell = document.createElement("td");
-        clicksCell.textContent = url.total_clicks;
 
+        clicksCell.textContent = url.total_clicks ?? 0;
+
+        // Expiration
         const expirationCell = document.createElement("td");
+
         expirationCell.textContent = expiration;
 
+        // Actions
         const actionsCell = document.createElement("td");
 
         const copyButton = document.createElement("button");
+
         copyButton.className = "copy-btn";
         copyButton.dataset.code = url.short_code;
         copyButton.textContent = "Copy";
 
         const deleteButton = document.createElement("button");
+
         deleteButton.className = "delete-btn";
         deleteButton.dataset.code = url.short_code;
         deleteButton.textContent = "Delete";
 
         actionsCell.appendChild(copyButton);
+        for (const action of ["Edit", url.enabled ? "Pause" : "Resume", "QR"]) {
+            const btn = document.createElement("button");
+            btn.textContent = action;
+            btn.className = "copy-btn-extra";
+            btn.onclick = async () => {
+                try {
+                    const path = "/api/urls/" + encodeURIComponent(url.short_code);
+                    if (action === "QR") {
+                        const result = await apiFetch(path + "/qr");
+                        if (!result.ok) throw Error("QR download failed");
+                        download(await result.blob(), url.short_code + ".svg");
+                        return;
+                    }
+                    const body = action === "Edit" ? {url: prompt("Destination URL",url.original_url)} : {enabled: !url.enabled};
+                    if (action === "Edit" && !body.url) return;
+                    const result = await apiFetch(path,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
+                    if (!result.ok) throw Error("Check the destination and try again.");
+                    await loadUrls();
+                } catch (error) { showMessage(error.message,"error"); }
+            };
+            actionsCell.appendChild(btn);
+        }
         actionsCell.appendChild(deleteButton);
 
         row.appendChild(shortUrlCell);
@@ -257,76 +644,311 @@ function renderUrls(urls) {
     attachActionListeners();
 }
 
-// -----------------------------
-// Analytics Chart
-// -----------------------------
+
+// ============================================
+// ANALYTICS DROPDOWN
+// ============================================
 
 function renderClickChart(urls) {
-    if (!clickChart) return;
 
-    clickChart.innerHTML = "";
+    if (!analyticsSelect || !dailyAnalytics) return;
+
+    // Preserve selection
+    const previousSelection =
+        analyticsSelect.dataset.selected || analyticsSelect.value;
+
+    analyticsSelect.innerHTML = "";
 
     if (!urls || urls.length === 0) {
-        clickChart.innerHTML = `
+
+        analyticsSelect.innerHTML = `
+            <option value="">No URLs available</option>
+        `;
+
+        currentDailyClicks = [];
+
+        if (periodClicks) {
+            periodClicks.textContent = "0";
+        }
+
+        if (periodAverage) {
+            periodAverage.textContent = "0";
+        }
+
+        dailyAnalytics.innerHTML = `
             <p class="chart-empty">
-                No link analytics available yet.
+                Create a URL to view analytics.
             </p>
         `;
+
         return;
     }
 
-    const topUrls = [...urls]
-        .sort((a, b) => b.total_clicks - a.total_clicks)
-        .slice(0, 5);
+    // Placeholder
+    const placeholder = document.createElement("option");
 
-    const maxClicks = Math.max(
-        1,
-        ...topUrls.map(url => url.total_clicks)
+    placeholder.value = "";
+    placeholder.textContent = "Select a link";
+
+    analyticsSelect.appendChild(placeholder);
+
+    // URL options
+    urls.forEach(url => {
+
+        const option = document.createElement("option");
+
+        option.value = url.short_code;
+
+        option.textContent =
+            `${url.short_code} — ${url.total_clicks ?? 0} clicks`;
+
+        analyticsSelect.appendChild(option);
+    });
+
+    // Restore selected URL
+    const selectionExists = urls.some(
+        url => url.short_code === previousSelection
     );
 
-    topUrls.forEach(url => {
-        const row = document.createElement("div");
-        row.className = "chart-row";
+    if (selectionExists) {
 
-        const label = document.createElement("div");
-        label.className = "chart-label";
+        analyticsSelect.value = previousSelection;
+        analyticsSelect.dataset.selected = previousSelection;
 
-        const code = document.createElement("span");
-        code.className = "chart-code";
-        code.textContent = url.short_code;
+        loadDailyAnalytics(previousSelection);
 
-        const count = document.createElement("span");
-        count.className = "chart-count";
-        count.textContent = `${url.total_clicks} clicks`;
+    } else {
 
-        label.appendChild(code);
-        label.appendChild(count);
+        analyticsSelect.value = "";
+        analyticsSelect.dataset.selected = "";
 
-        const track = document.createElement("div");
-        track.className = "chart-track";
+        currentDailyClicks = [];
 
-        const bar = document.createElement("div");
-        bar.className = "chart-bar";
+        if (periodClicks) {
+            periodClicks.textContent = "0";
+        }
 
-        const percentage =
-            (url.total_clicks / maxClicks) * 100;
+        if (periodAverage) {
+            periodAverage.textContent = "0";
+        }
 
-        bar.style.width = `${percentage}%`;
-
-        track.appendChild(bar);
-
-        row.appendChild(label);
-        row.appendChild(track);
-
-        clickChart.appendChild(row);
-    });
+        dailyAnalytics.innerHTML = `
+            <p class="chart-empty">
+                Select a link to view its daily analytics.
+            </p>
+        `;
+    }
 }
 
-// -----------------------------
-// Expiration Status
-// -----------------------------
+
+// ============================================
+// LOAD DAILY ANALYTICS
+// ============================================
+
+async function loadDailyAnalytics(shortCode) {
+
+    if (!shortCode) return;
+
+    analyticsSelect.dataset.selected = shortCode;
+
+    dailyAnalytics.innerHTML = `
+        <p class="loading-state">
+            <span class="loading-spinner"></span>
+            Loading daily analytics...
+        </p>
+    `;
+
+    try {
+
+        const response = await apiFetch(
+            `/api/analytics/${encodeURIComponent(shortCode)}/advanced`
+        );
+
+        if (!response.ok) {
+
+            const data = await response.json();
+
+            throw new Error(
+                getErrorMessage(
+                    data,
+                    "Failed to fetch analytics."
+                )
+            );
+        }
+
+        const data = await response.json();
+
+        // Ignore stale response if selection changed
+        if (analyticsSelect.value !== shortCode) {
+            return;
+        }
+
+        renderDailyChart(data.daily_clicks || []);
+
+    } catch (error) {
+
+        console.error("Daily analytics error:", error);
+
+        if (analyticsSelect.value !== shortCode) {
+            return;
+        }
+
+        dailyAnalytics.innerHTML = `
+            <p class="ui-message error">
+                Unable to load analytics. Please try again.
+            </p>
+        `;
+    }
+}
+
+
+// ============================================
+// RENDER DAILY ANALYTICS
+// ============================================
+
+function renderDailyChart(dailyClicks) {
+
+    if (!dailyAnalytics) return;
+
+    currentDailyClicks = dailyClicks || [];
+
+    updateDailyChart();
+}
+
+
+// ============================================
+// FILTER DAILY ANALYTICS
+// ============================================
+
+function updateDailyChart() {
+
+    if (!dailyAnalytics || !analyticsRange) return;
+
+    const range = Number(analyticsRange.value || 30);
+
+    const filteredClicks =
+        currentDailyClicks.slice(-range);
+
+    // Summary
+    const total = filteredClicks.reduce(
+        (sum, day) => sum + (Number(day.clicks) || 0),
+        0
+    );
+
+    const average = filteredClicks.length
+        ? (total / filteredClicks.length).toFixed(1)
+        : "0";
+
+    if (periodClicks) {
+        periodClicks.textContent = total;
+    }
+
+    if (periodAverage) {
+        periodAverage.textContent = average;
+    }
+
+    // Empty state
+    if (!filteredClicks.length) {
+
+        dailyAnalytics.innerHTML = `
+            <p class="chart-empty">
+                No analytics data available.
+            </p>
+        `;
+
+        return;
+    }
+
+    // Maximum clicks
+    const maxClicks = Math.max(
+        1,
+        ...filteredClicks.map(
+            day => Number(day.clicks) || 0
+        )
+    );
+
+    dailyAnalytics.innerHTML = "";
+
+    // Chart container
+    const chartContainer = document.createElement("div");
+
+    chartContainer.style.display = "flex";
+    chartContainer.style.alignItems = "flex-end";
+    chartContainer.style.gap = "6px";
+    chartContainer.style.height = "240px";
+    chartContainer.style.padding = "20px 5px 5px";
+    chartContainer.style.overflowX = "auto";
+
+    // Bars
+    filteredClicks.forEach(day => {
+
+        const clicks = Number(day.clicks) || 0;
+
+        const column = document.createElement("div");
+
+        column.style.display = "flex";
+        column.style.flexDirection = "column";
+        column.style.alignItems = "center";
+        column.style.justifyContent = "flex-end";
+        column.style.minWidth = range === 30 ? "18px" : "28px";
+        column.style.flex = "1";
+        column.style.height = "100%";
+
+        // Bar
+        const bar = document.createElement("div");
+
+        bar.style.width = "100%";
+        bar.style.maxWidth = "32px";
+
+        const barHeight = clicks === 0
+            ? 2
+            : Math.max(8, (clicks / maxClicks) * 160);
+
+        bar.style.height = `${barHeight}px`;
+        bar.style.background = "#6366f1";
+        bar.style.borderRadius = "5px 5px 0 0";
+        bar.style.transition = "height 0.3s ease";
+
+        bar.title = `${day.date}: ${clicks} clicks`;
+
+        // Count label
+        const count = document.createElement("span");
+
+        count.textContent = clicks;
+        count.style.fontSize = "10px";
+        count.style.marginBottom = "4px";
+        count.style.color = "#64748b";
+
+        column.appendChild(count);
+        column.appendChild(bar);
+
+        chartContainer.appendChild(column);
+    });
+
+    dailyAnalytics.appendChild(chartContainer);
+
+    // Date labels
+    const dateLabels = document.createElement("div");
+
+    dateLabels.style.display = "flex";
+    dateLabels.style.justifyContent = "space-between";
+    dateLabels.style.fontSize = "12px";
+    dateLabels.style.color = "#64748b";
+    dateLabels.style.padding = "10px 5px";
+
+    dateLabels.textContent =
+        `${filteredClicks[0].date} — ${filteredClicks[filteredClicks.length - 1].date}`;
+
+    dailyAnalytics.appendChild(dateLabels);
+}
+
+
+// ============================================
+// EXPIRATION STATUS
+// ============================================
 
 function getExpirationStatus(expiresAt) {
+
     if (!expiresAt) {
         return "Never expires";
     }
@@ -340,19 +962,25 @@ function getExpirationStatus(expiresAt) {
     return expirationDate.toLocaleString();
 }
 
-// -----------------------------
-// Copy & Delete Actions
-// -----------------------------
+
+// ============================================
+// COPY & DELETE
+// ============================================
 
 function attachActionListeners() {
+
+    // COPY
     document.querySelectorAll(".copy-btn").forEach(button => {
+
         button.addEventListener("click", async () => {
+
             const shortCode = button.dataset.code;
 
             const shortUrl =
                 `${window.location.origin}/${shortCode}`;
 
             try {
+
                 await navigator.clipboard.writeText(shortUrl);
 
                 button.textContent = "Copied!";
@@ -362,64 +990,185 @@ function attachActionListeners() {
                 }, 1500);
 
             } catch (error) {
+
                 alert("Unable to copy URL.");
             }
         });
     });
 
+
+    // DELETE
     document.querySelectorAll(".delete-btn").forEach(button => {
+
         button.addEventListener("click", async () => {
+
             const shortCode = button.dataset.code;
 
             const confirmed = confirm(
                 "Are you sure you want to delete this URL?"
             );
 
-            if (!confirmed) {
-                return;
-            }
+            if (!confirmed) return;
+
+            button.disabled = true;
 
             try {
-                const response = await fetch(
-                    `/api/urls/${shortCode}`,
+
+                const response = await apiFetch(
+                    `/api/urls/${encodeURIComponent(shortCode)}`,
                     {
                         method: "DELETE"
                     }
                 );
 
                 if (!response.ok) {
-                    throw new Error("Failed to delete URL.");
+
+                    const data = await response.json();
+
+                    throw new Error(
+                        getErrorMessage(
+                            data,
+                            "Failed to delete URL."
+                        )
+                    );
                 }
 
                 await loadUrls();
 
             } catch (error) {
+
                 alert(error.message);
+
+            } finally {
+
+                button.disabled = false;
             }
         });
     });
 }
 
-// -----------------------------
-// Search
-// -----------------------------
+
+// ============================================
+// SEARCH
+// ============================================
 
 if (searchInput) {
+
     searchInput.addEventListener("input", () => {
-        renderUrls(allUrls);
+        pageIndex = 0;
+        loadUrls();
+
     });
 }
 
-// -----------------------------
-// Refresh
-// -----------------------------
 
-if (refreshBtn) {
-    refreshBtn.addEventListener("click", loadUrls);
+// ============================================
+// ANALYTICS LINK SELECTION
+// ============================================
+
+if (analyticsSelect) {
+
+    analyticsSelect.addEventListener("change", () => {
+
+        const shortCode = analyticsSelect.value;
+
+        analyticsSelect.dataset.selected = shortCode;
+
+        if (shortCode) {
+
+            loadDailyAnalytics(shortCode);
+
+        } else {
+
+            currentDailyClicks = [];
+
+            if (periodClicks) {
+                periodClicks.textContent = "0";
+            }
+
+            if (periodAverage) {
+                periodAverage.textContent = "0";
+            }
+
+            dailyAnalytics.innerHTML = `
+                <p class="chart-empty">
+                    Select a link to view its daily analytics.
+                </p>
+            `;
+        }
+    });
 }
 
-// -----------------------------
-// Initial Load
-// -----------------------------
 
-loadUrls();
+// ============================================
+// ANALYTICS DATE RANGE
+// ============================================
+
+if (analyticsRange) {
+
+    analyticsRange.addEventListener("change", () => {
+
+        updateDailyChart();
+
+    });
+}
+
+
+// ============================================
+// REFRESH
+// ============================================
+
+if (refreshBtn) {
+
+    refreshBtn.addEventListener("click", () => {
+
+        loadUrls();
+
+    });
+}
+
+
+// ============================================
+// STARTUP
+// ============================================
+
+if (getToken()) {
+
+    initializeDashboard();
+
+} else {
+
+    showAuthPanel();
+
+}
+
+setAuthMode(false);
+
+let pageIndex = 0;
+const pager = document.createElement("div");
+pager.className = "options";
+urlsTable.closest("table").after(pager);
+function download(blob,name) {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = name;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),10000);
+}
+const exportButton = document.createElement("button");
+function labelExport() {
+    exportButton.textContent = "Export matching links · " + analyticsRange.value + " days UTC";
+}
+labelExport();
+analyticsRange.addEventListener("change", labelExport);
+exportButton.onclick = async () => {
+    const days = analyticsRange.value;
+    const params = new URLSearchParams({days, q: searchInput.value.trim()});
+    try {
+        const response = await apiFetch("/api/export.csv?" + params);
+        if (!response.ok) throw Error();
+        download(await response.blob(), "clicks-" + days + "d.csv");
+    } catch {
+        showMessage("Could not export clicks.", "error");
+    }
+};

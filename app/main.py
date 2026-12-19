@@ -1,120 +1,290 @@
 
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from uuid import uuid4
 from pathlib import Path
-import math
+from sqlalchemy.exc import IntegrityError
+from fastapi import Query
 
 from fastapi import FastAPI, Depends, Request, HTTPException, status
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.security import OAuth2PasswordRequestForm
 
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import update
+from sqlalchemy import update, text, func
 
 from app.database import get_db
-from app.models import URL
+from app.models import URL, ClickEvent, User
 from app.schemas import (
     URLCreate,
     URLResponse,
     URLDetailResponse,
     URLAnalyticsResponse,
-    URLDashboardItem
+    URLDashboardItem,
+    AdvancedAnalyticsResponse,
+    DailyClickItem,
+    UserCreate,
+    UserResponse,
+    TokenResponse,
 )
-from app.utils import encode_base62
-from app.cache import get_cache, set_cache, delete_cache
+from app.utils import encode_base62, utc_naive
+from app.cache import get_cache, set_cache, delete_cache, redis_client
 from app.logger import logger
 from app.rate_limit import check_rate_limit
-
+from app.auth import (
+    hash_password,
+    verify_password,
+    create_access_token,
+    get_current_user,
+)
 
 app = FastAPI(
-    title="URL Shortener API",
-    description="""
-    A URL shortening service built using FastAPI and PostgreSQL.
-
-    Features:
-    - Create short URLs
-    - Redirect to original URLs
-    - Track clicks
-    - URL expiration
-    - URL analytics
-    - Delete short URLs
-    - Dashboard listing
-    - Redis caching
-    - Application logging
-    - Rate limiting
-    """,
-    version="1.0.0",
-    contact={
-        "name": "API Developer"
-    }
+    title="Linkly API",
+    description="URL shortener with analytics, caching and rate limiting.",
+    version="2.0.0"
 )
 
-
-# Static files
 STATIC_DIR = Path(__file__).parent / "static"
 
-app.mount(
-    "/static",
-    StaticFiles(directory=STATIC_DIR),
-    name="static"
-)
+from app.manage import router, matching, public_base
+from fastapi import Response
+app.include_router(router)
+app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
 
-# Dashboard
+# -------------------------
+# TIME HELPER
+# -------------------------
+
+def utc_naive_now():
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+# -------------------------
+# DASHBOARD
+# -------------------------
+
 @app.get("/dashboard", include_in_schema=False)
 def dashboard():
     return FileResponse(STATIC_DIR / "dashboard.html")
 
 
-# Health check
-@app.get(
-    "/",
-    summary="Health check",
-    description="Check whether the URL Shortener API is running."
+# -------------------------
+# AUTHENTICATION
+# -------------------------
+
+@app.post(
+    "/api/auth/register",
+    response_model=UserResponse,
+    status_code=201
 )
-def home():
-    return {"message": "URL Shortener API is running"}
+def register_user(
+    request: Request,
+    data: UserCreate,
+    db: Session = Depends(get_db)
+):
+    if not check_rate_limit(f"auth:register_user:{request.client.host if request.client else 'unknown'}", 15, 60):
+        raise HTTPException(429, "Try again later", headers={"Retry-After": "60"})
 
 
-# List all shortened URLs
+    existing_user = db.query(User).filter(
+        User.email == data.email
+    ).first()
+
+    if existing_user:
+        raise HTTPException(
+            status_code=409,
+            detail="Email already registered"
+        )
+
+    user = User(
+        email=data.email,
+        hashed_password=hash_password(data.password)
+    )
+
+    db.add(user)
+
+    try:
+        db.commit()
+        db.refresh(user)
+
+    except SQLAlchemyError:
+        db.rollback()
+        logger.exception("DATABASE ERROR | Registration failed")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Registration failed"
+        )
+
+    return user
+
+
+@app.post(
+    "/api/auth/login",
+    response_model=TokenResponse
+)
+def login_user(
+    request: Request,
+    form_data: OAuth2PasswordRequestForm = Depends(),
+    db: Session = Depends(get_db)
+):
+    if not check_rate_limit(f"auth:login_user:{request.client.host if request.client else 'unknown'}", 15, 60):
+        raise HTTPException(429, "Try again later", headers={"Retry-After": "60"})
+
+
+    email = form_data.username.strip().lower()
+
+    user = db.query(User).filter(
+        User.email == email
+    ).first()
+
+    if (
+        user is None
+        or not verify_password(
+            form_data.password,
+            user.hashed_password
+        )
+    ):
+        raise HTTPException(
+            status_code=401,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    return TokenResponse(
+        access_token=create_access_token(user.id),
+        token_type="bearer"
+    )
+
+
+@app.get(
+    "/api/auth/me",
+    response_model=UserResponse
+)
+def get_me(
+    current_user: User = Depends(get_current_user)
+):
+    return current_user
+
+
+# -------------------------
+# BASIC HEALTH CHECK
+# -------------------------
+
+@app.get("/")
+def home(request: Request):
+    if "text/html" in request.headers.get("accept", ""):
+        return RedirectResponse("/dashboard", status_code=302)
+    return {
+        "message": "Linkly API is running"
+    }
+
+
+# -------------------------
+# INFRASTRUCTURE HEALTH
+# -------------------------
+
+@app.get("/health")
+def health_check(
+    db: Session = Depends(get_db)
+):
+
+    checks = {
+        "api": "ok",
+        "database": "unknown",
+        "redis": "unknown"
+    }
+
+    try:
+        db.execute(text("SELECT 1"))
+        checks["database"] = "ok"
+
+    except SQLAlchemyError:
+        checks["database"] = "unavailable"
+        logger.exception("HEALTH CHECK | DATABASE FAILURE")
+
+    try:
+        redis_client.ping()
+        checks["redis"] = "ok"
+
+    except Exception:
+        checks["redis"] = "unavailable"
+        logger.exception("HEALTH CHECK | REDIS FAILURE")
+
+    healthy = (
+        checks["database"] == "ok"
+        and checks["redis"] == "ok"
+    )
+
+    if not healthy:
+        raise HTTPException(
+            status_code=503,
+            detail=checks
+        )
+
+    return {
+        "status": "healthy",
+        "checks": checks
+    }
+
+
+# -------------------------
+# LIST URLS
+# -------------------------
+
 @app.get(
     "/api/urls",
-    response_model=list[URLDashboardItem],
-    summary="List all shortened URLs",
-    description="Retrieve all shortened URLs and their click statistics."
+    response_model=list[URLDashboardItem]
 )
-def list_urls(db: Session = Depends(get_db)):
-    url_records = db.query(URL).order_by(
-        URL.id.desc()
-    ).all()
+def list_urls(
+    response: Response,
+    q: str = "",
+    offset: int = Query(0, ge=0),
+    limit: int = Query(25, ge=1, le=100),
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+
+    account = db.query(URL).filter(URL.user_id == current_user.id)
+    total, clicks = account.with_entities(func.count(URL.id), func.sum(URL.click_count)).one()
+    results = matching(account, q)
+    response.headers["X-Account-Links"] = str(total)
+    response.headers["X-Account-Clicks"] = str(clicks or 0)
+    response.headers["X-Matching-Links"] = str(results.count() if q.strip() else total)
+    records = results.order_by(URL.id.desc()).offset(offset).limit(limit).all()
 
     return [
-        URLDashboardItem(
+        URLDashboardItem(enabled=url.enabled,
             short_code=url.short_code,
             original_url=url.original_url,
             total_clicks=url.click_count,
             created_at=url.created_at,
             expires_at=url.expires_at
         )
-        for url in url_records
+        for url in records
     ]
 
 
-# Create a short URL with rate limiting
+# -------------------------
+# CREATE SHORT URL
+# -------------------------
+
 @app.post(
     "/api/shorten",
     response_model=URLResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Create a short URL",
-    description="Convert a long URL into a unique short URL. An optional expiration date can be provided."
+    status_code=status.HTTP_201_CREATED
 )
 def shorten_url(
     data: URLCreate,
     request: Request,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    # Rate limiting
+
+    if data.alias and data.alias.lower() in {"docs","redoc","dashboard","health","static","api"}:
+        raise HTTPException(409, "Reserved alias")
     client_ip = request.client.host if request.client else "unknown"
 
     rate_limit_key = f"rate_limit:shorten:{client_ip}"
@@ -125,7 +295,7 @@ def shorten_url(
         window=60
     ):
         logger.warning(
-            "RATE LIMIT EXCEEDED | endpoint=/api/shorten | client=%s",
+            "RATE LIMIT EXCEEDED | client=%s",
             client_ip
         )
 
@@ -135,22 +305,28 @@ def shorten_url(
         )
 
     try:
+
         new_url = URL(
             short_code="p" + uuid4().hex[:19],
             original_url=str(data.url),
-            expires_at=data.expires_at
+            expires_at=data.expires_at,
+            user_id=current_user.id
         )
 
         db.add(new_url)
         db.flush()
 
-        new_url.short_code = encode_base62(new_url.id)
+        code = encode_base62(new_url.id)
+        # Preserve the Base62 default while avoiding previously claimed aliases.
+        if code in {"docs","redoc","dashboard","health","static","api"} or db.query(URL.id).filter_by(short_code=code).first():
+            code = "_" + code
+        new_url.short_code = data.alias or code
 
         db.commit()
         db.refresh(new_url)
 
         short_url = (
-            f"{str(request.base_url).rstrip('/')}/"
+            f"{public_base(request)}/"
             f"{new_url.short_code}"
         )
 
@@ -164,10 +340,15 @@ def shorten_url(
             short_url=short_url
         )
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Code unavailable, retry or choose another alias")
     except SQLAlchemyError:
         db.rollback()
 
-        logger.exception("DATABASE ERROR | URL creation failed")
+        logger.exception(
+            "DATABASE ERROR | URL creation failed"
+        )
 
         raise HTTPException(
             status_code=500,
@@ -175,234 +356,215 @@ def shorten_url(
         )
 
 
-# Redirect and track clicks using Redis
-@app.get(
-    "/{short_code}",
-    summary="Redirect to original URL",
-    description="Redirect to the original URL and increment its click count. Returns 410 if the URL has expired."
-)
+# -------------------------
+# REDIRECT WITH CLICK TRACKING
+# -------------------------
+
+@app.get("/{short_code}")
 def redirect_url(
     short_code: str,
     db: Session = Depends(get_db)
 ):
+
     cache_key = f"url:{short_code}"
+    now = utc_naive_now()
 
-    # 1. Try Redis cache
-    cached_url = get_cache(cache_key)
-
-    if cached_url is not None:
-
-        # Atomically increase clicks only if URL still exists
-        result = db.execute(
-            update(URL)
-            .where(URL.short_code == short_code)
-            .values(
-                click_count=URL.click_count + 1
-            )
-        )
-
-        # URL may have been deleted while cached
-        if result.rowcount == 0:
+    cached = get_cache(cache_key)
+    # Guard the write against stale cache entries and concurrent changes.
+    query = update(URL).where(
+        URL.short_code == short_code, URL.enabled,
+        (URL.expires_at == None) | (URL.expires_at > datetime.now(timezone.utc))
+    ).values(click_count=URL.click_count + 1)
+    hit = None
+    if cached:
+        hit = db.scalar(query.where(URL.original_url == cached).returning(URL.id))
+    if hit:
+        destination = cached
+    else:
+        row = db.execute(query.returning(URL.id, URL.original_url, URL.expires_at)).first()
+        if not row:
             delete_cache(cache_key)
-
-            logger.warning(
-                "URL NOT FOUND | short_code=%s",
-                short_code
-            )
-
-            raise HTTPException(
-                status_code=404,
-                detail="Short URL not found"
-            )
-
-        db.commit()
-
-        logger.info(
-            "CACHE HIT | short_code=%s",
-            short_code
-        )
-
-        logger.info(
-            "REDIRECT | short_code=%s",
-            short_code
-        )
-
-        return RedirectResponse(
-            url=cached_url,
-            status_code=302
-        )
-
-    # 2. Cache miss: fetch from PostgreSQL
-    logger.info(
-        "CACHE MISS | short_code=%s",
-        short_code
-    )
-
-    url_record = db.query(URL).filter(
-        URL.short_code == short_code
-    ).first()
-
-    if url_record is None:
-        logger.warning(
-            "URL NOT FOUND | short_code=%s",
-            short_code
-        )
-
-        raise HTTPException(
-            status_code=404,
-            detail="Short URL not found"
-        )
-
-    # 3. Check expiration
-    now = datetime.now(timezone.utc)
-
-    if (
-        url_record.expires_at is not None
-        and url_record.expires_at <= now
-    ):
-        delete_cache(cache_key)
-
-        logger.warning(
-            "URL EXPIRED | short_code=%s",
-            short_code
-        )
-
-        raise HTTPException(
-            status_code=410,
-            detail="This short URL has expired"
-        )
-
-    original_url = url_record.original_url
-
-    # 4. Cache the destination
-    cache_ttl = 300
-
-    if url_record.expires_at is not None:
-        remaining_seconds = (
-            url_record.expires_at - now
-        ).total_seconds()
-
-        cache_ttl = min(
-            cache_ttl,
-            math.floor(remaining_seconds)
-        )
-
-    if cache_ttl > 0:
-        set_cache(
-            cache_key,
-            original_url,
-            expiry=cache_ttl
-        )
-
-    # 5. Atomically increase click count
-    db.execute(
-        update(URL)
-        .where(URL.id == url_record.id)
-        .values(
-            click_count=URL.click_count + 1
-        )
-    )
-
+            record = db.query(URL).filter_by(short_code=short_code).first()
+            if not record or not record.enabled:
+                raise HTTPException(404, "Short URL not found")
+            raise HTTPException(410, "This short URL has expired")
+        hit, destination, expiry = row
+        ttl = min(300, int((utc_naive(expiry)-now).total_seconds())) if expiry else 300
+        if ttl > 0:
+            set_cache(cache_key, destination, expiry=ttl)
+    db.add(ClickEvent(url_id=hit, clicked_at=now))
     db.commit()
-
-    logger.info(
-        "REDIRECT | short_code=%s",
-        short_code
-    )
-
-    # 6. Redirect
-    return RedirectResponse(
-        url=original_url,
-        status_code=302
-    )
+    return RedirectResponse(destination, status_code=302)
 
 
-# Retrieve URL details
+# URL DETAILS
+# -------------------------
+
 @app.get(
     "/api/urls/{short_code}",
-    response_model=URLDetailResponse,
-    summary="Get URL details",
-    description="Retrieve information about a shortened URL."
+    response_model=URLDetailResponse
 )
 def get_url_details(
     short_code: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    url_record = db.query(URL).filter(
-        URL.short_code == short_code
+
+    record = db.query(URL).filter(
+        URL.short_code == short_code,
+        URL.user_id == current_user.id
     ).first()
 
-    if url_record is None:
+    if record is None:
         raise HTTPException(
             status_code=404,
             detail="Short URL not found"
         )
 
     return URLDetailResponse(
-        short_code=url_record.short_code,
-        original_url=url_record.original_url,
-        created_at=url_record.created_at
+        short_code=record.short_code,
+        original_url=record.original_url,
+        created_at=record.created_at
     )
 
 
-# Retrieve URL analytics
+# -------------------------
+# BASIC ANALYTICS
+# -------------------------
+
 @app.get(
     "/api/analytics/{short_code}",
-    response_model=URLAnalyticsResponse,
-    summary="Get URL analytics",
-    description="Retrieve click statistics and other analytics for a shortened URL."
+    response_model=URLAnalyticsResponse
 )
 def get_url_analytics(
     short_code: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    url_record = db.query(URL).filter(
-        URL.short_code == short_code
+
+    record = db.query(URL).filter(
+        URL.short_code == short_code,
+        URL.user_id == current_user.id
     ).first()
 
-    if url_record is None:
+    if record is None:
         raise HTTPException(
             status_code=404,
             detail="Short URL not found"
         )
 
     return URLAnalyticsResponse(
-        short_code=url_record.short_code,
-        original_url=url_record.original_url,
-        total_clicks=url_record.click_count,
-        created_at=url_record.created_at
+        short_code=record.short_code,
+        original_url=record.original_url,
+        total_clicks=record.click_count,
+        created_at=record.created_at
     )
 
 
-# Delete a short URL
-@app.delete(
-    "/api/urls/{short_code}",
-    summary="Delete a short URL",
-    description="Permanently delete a shortened URL from the database."
+# -------------------------
+# ADVANCED ANALYTICS
+# -------------------------
+
+@app.get(
+    "/api/analytics/{short_code}/advanced",
+    response_model=AdvancedAnalyticsResponse
 )
-def delete_url(
+def get_advanced_analytics(
     short_code: str,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
 ):
-    url_record = db.query(URL).filter(
-        URL.short_code == short_code
+
+    record = db.query(URL).filter(
+        URL.short_code == short_code,
+        URL.user_id == current_user.id
     ).first()
 
-    if url_record is None:
-        logger.warning(
-            "URL NOT FOUND FOR DELETION | short_code=%s",
-            short_code
-        )
-
+    if record is None:
         raise HTTPException(
             status_code=404,
             detail="Short URL not found"
         )
 
-    # Remove cached destination
+    today = datetime.now(timezone.utc).date()
+
+    start_date = today - timedelta(days=29)
+
+    start_datetime = datetime.combine(
+        start_date,
+        datetime.min.time()
+    )
+
+    click_rows = (
+        db.query(
+            func.date(ClickEvent.clicked_at).label("click_date"),
+            func.count(ClickEvent.id).label("clicks")
+        )
+        .filter(
+            ClickEvent.url_id == record.id,
+            ClickEvent.clicked_at >= start_datetime
+        )
+        .group_by(func.date(ClickEvent.clicked_at))
+        .order_by(func.date(ClickEvent.clicked_at))
+        .all()
+    )
+
+    clicks_by_date = {
+        str(row.click_date): row.clicks
+        for row in click_rows
+    }
+
+    daily_clicks = []
+
+    for i in range(30):
+
+        date_value = start_date + timedelta(days=i)
+
+        daily_clicks.append(
+            DailyClickItem(
+                date=date_value.isoformat(),
+                clicks=clicks_by_date.get(
+                    date_value.isoformat(),
+                    0
+                )
+            )
+        )
+
+    return AdvancedAnalyticsResponse(
+        short_code=record.short_code,
+        original_url=record.original_url,
+        total_clicks=record.click_count,
+        created_at=record.created_at,
+        expires_at=record.expires_at,
+        daily_clicks=daily_clicks
+    )
+
+
+# -------------------------
+# DELETE URL
+# -------------------------
+
+@app.delete("/api/urls/{short_code}")
+def delete_url(
+    short_code: str,
+    db: Session = Depends(get_db),
+    current_user: User = Depends(get_current_user)
+):
+
+    record = db.query(URL).filter(
+        URL.short_code == short_code,
+        URL.user_id == current_user.id
+    ).first()
+
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Short URL not found"
+        )
+
     delete_cache(f"url:{short_code}")
 
-    db.delete(url_record)
+    db.delete(record)
     db.commit()
 
     logger.info(

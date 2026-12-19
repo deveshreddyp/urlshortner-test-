@@ -1,0 +1,99 @@
+import os
+from io import BytesIO
+import qrcode
+from qrcode.image.svg import SvgPathImage
+from fastapi import APIRouter, Depends, Request, HTTPException, Response
+from pydantic import BaseModel, HttpUrl, field_validator
+
+from app.auth import get_current_user
+from app.database import get_db
+from app.models import URL
+from app.schemas import URLCreate
+from app.cache import delete_cache
+
+router = APIRouter()
+
+
+def public_base(request):
+    return (os.getenv("PUBLIC_BASE_URL") or os.getenv("RENDER_EXTERNAL_URL") or str(request.base_url)).rstrip("/")
+
+
+class Change(BaseModel):
+    url: HttpUrl | None = None
+    enabled: bool | None = None
+
+    @field_validator("url")
+    @classmethod
+    def valid(cls, value):
+        return URLCreate.validate_url(value) if value else None
+
+
+def owned(short_code: str, db=Depends(get_db), user=Depends(get_current_user)):
+    record = db.query(URL).filter_by(user_id=user.id, short_code=short_code).first()
+    if not record:
+        raise HTTPException(404, "Short URL not found")
+    return record
+
+
+@router.patch("/api/urls/{short_code}")
+def change(data: Change, record=Depends(owned), db=Depends(get_db)):
+    if data.url is not None:
+        record.original_url = str(data.url)
+    if data.enabled is not None:
+        record.enabled = data.enabled
+    code = record.short_code
+    db.commit()
+    delete_cache(f"url:{code}")
+    return {"short_code": code}
+
+
+@router.get("/api/urls/{short_code}/qr")
+def qr(request: Request, record=Depends(owned)):
+    output = BytesIO()
+    qrcode.make(public_base(request) + "/" + record.short_code, image_factory=SvgPathImage).save(output)
+    return Response(output.getvalue(), media_type="image/svg+xml",
+                    headers={"Content-Disposition": "attachment; filename=link.svg"})
+
+from datetime import datetime, timezone, timedelta
+from fastapi import Query
+from sqlalchemy import func, or_
+from app.models import ClickEvent
+
+
+def matching(query, q):
+    term = q.strip().lower()
+    if not term:
+        return query
+    return query.filter(or_(
+        func.lower(URL.short_code).contains(term, autoescape=True),
+        func.lower(URL.original_url).contains(term, autoescape=True),
+    ))
+
+
+@router.get("/api/export.csv")
+def export_clicks(q: str = "", days: int = 30, db=Depends(get_db), user=Depends(get_current_user)):
+    if days not in (7, 14, 30):
+        raise HTTPException(422, "Choose 7, 14 or 30 days")
+    end = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None) + timedelta(days=1)
+    start = end - timedelta(days=days)
+    links = matching(db.query(URL.id, URL.short_code).filter(URL.user_id == user.id), q).subquery()
+    day = func.date(ClickEvent.clicked_at)
+    rows = db.query(links.c.short_code, day, func.count(ClickEvent.id)).outerjoin(
+        ClickEvent, (ClickEvent.url_id == links.c.id) &
+        (ClickEvent.clicked_at >= start) & (ClickEvent.clicked_at < end)
+    ).group_by(links.c.short_code, day).order_by(links.c.short_code)
+    from itertools import groupby
+    from fastapi.responses import StreamingResponse
+
+    def generate():
+        yield "short_code,date_utc,clicks\r\n"
+        for code, group in groupby(rows.yield_per(500), key=lambda row: row[0]):
+            counts = {date: count for _, date, count in group}
+            for i in range(days):
+                date = start.date() + timedelta(days=i)
+                yield f"{code},{date},{counts.get(date, 0)}\r\n"
+
+    return StreamingResponse(generate(), media_type="text/csv", headers={
+        "Content-Disposition": f"attachment; filename=clicks-{days}d.csv",
+        "Cache-Control": "no-store",
+    })
