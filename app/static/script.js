@@ -181,6 +181,8 @@ function showAuthPanel(message = "") {
 
     logoutBtn.closest(".sidebar-bottom").hidden = true;
     nav.hidden = true;
+    resetLinking();
+    configureGoogle();
     authPanel.style.display = "block";
     dashboardContent.style.display = "none";
 
@@ -193,6 +195,7 @@ function showAuthPanel(message = "") {
 function showDashboard() {
 
     logoutBtn.closest(".sidebar-bottom").hidden = false;
+    resetLinking();
     nav.hidden = false;
     updateView();
     authPanel.style.display = "none";
@@ -298,6 +301,19 @@ authForm.addEventListener("submit", async (e) => {
 
     const email = authEmail.value.trim().toLowerCase();
     const password = authPassword.value;
+    const local = email.split("@")[0];
+    if (!authEmail.validity.valid || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)
+        || local.startsWith(".") || local.endsWith(".") || email.includes("..") || local.length > 64) {
+        showAuthMessage("Enter a valid email address, such as name@example.com.", "error");
+        authEmail.setAttribute("aria-invalid", "true");
+        authEmail.focus();
+        return;
+    }
+    if (!password || (isRegisterMode && password.length < 8)) {
+        showAuthMessage(isRegisterMode ? "Use at least 8 characters for your password." : "Enter your password.", "error");
+        authPassword.focus();
+        return;
+    }
 
     authSubmitBtn.disabled = true;
     authSubmitBtn.textContent = "Please wait...";
@@ -1269,6 +1285,90 @@ if (refreshBtn) {
 // ============================================
 // STARTUP
 // ============================================
+
+const googleSection = document.getElementById("google-section");
+const googleButton = document.getElementById("google-button");
+const linkForm = document.getElementById("link-google");
+const linkPassword = document.getElementById("link-password");
+let pendingCredential = null;
+let googleScript;
+
+authEmail.addEventListener("input", () => {
+    if (authEmail.hasAttribute("aria-invalid")) showAuthMessage("");
+    authEmail.removeAttribute("aria-invalid");
+});
+
+function resetLinking() {
+    pendingCredential = null;
+    linkForm.reset();
+    linkForm.hidden = true;
+    authForm.hidden = false;
+    authToggleBtn.parentElement.hidden = false;
+    googleSection.hidden = !googleButton.childElementCount;
+}
+
+document.getElementById("cancel-link").onclick = () => {
+    resetLinking();
+    showAuthMessage("");
+};
+linkForm.onsubmit = event => {
+    event.preventDefault();
+    signInGoogle(pendingCredential, linkPassword.value);
+    linkPassword.value = "";
+};
+
+async function signInGoogle(credential, password) {
+    try {
+        const response = await fetch("/api/auth/google", {
+            method: "POST", headers: {"Content-Type":"application/json"},
+            body: JSON.stringify({credential, password})
+        });
+        const result = await response.json();
+        if (response.headers.get("X-Link-Required") === "true") {
+            pendingCredential = credential;
+            authForm.hidden = googleSection.hidden = authToggleBtn.parentElement.hidden = true;
+            linkForm.hidden = false;
+            showAuthMessage("");
+            linkPassword.focus();
+            return;
+        }
+        if (!response.ok) throw Error(getErrorMessage(result,"Google login failed."));
+        resetLinking();
+        authForm.reset();
+        saveToken(result.access_token);
+        await initializeDashboard();
+    } catch (error) {
+        showAuthMessage(error.message,"error");
+    }
+}
+
+async function configureGoogle() {
+    try {
+        const response = await fetch("/api/auth/google/config", {cache:"no-store"});
+        const config = await response.json();
+        if (!config.client_id) return;
+        if (!googleScript) googleScript = new Promise((resolve, reject) => {
+            const script = document.createElement("script");
+            script.src = "https://accounts.google.com/gsi/client";
+            script.onload = resolve;
+            script.onerror = reject;
+            document.head.append(script);
+        });
+        await googleScript;
+        google.accounts.id.initialize({
+            client_id:config.client_id, nonce:config.nonce, auto_select:false,
+            callback: result => signInGoogle(result.credential)
+        });
+        googleButton.replaceChildren();
+        googleSection.hidden = false;
+        google.accounts.id.renderButton(googleButton, {
+            theme:"outline", size:"large", text:"continue_with", width:Math.min(352,googleButton.clientWidth || 260)
+        });
+    } catch {
+        googleSection.hidden = true;
+        googleScript = null;
+    }
+}
 
 if (getToken()) {
 

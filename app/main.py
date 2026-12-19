@@ -49,6 +49,9 @@ STATIC_DIR = Path(__file__).parent / "static"
 
 from app.manage import router, matching, public_base, LinkState, filter_state
 from fastapi import Response
+from app.google_login import google_router
+from app.schemas import normalize_email
+app.include_router(google_router)
 app.include_router(router)
 app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
@@ -114,6 +117,9 @@ def register_user(
         db.commit()
         db.refresh(user)
 
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Email already registered")
     except SQLAlchemyError:
         db.rollback()
         logger.exception("DATABASE ERROR | Registration failed")
@@ -139,7 +145,10 @@ def login_user(
         raise HTTPException(429, "Try again later", headers={"Retry-After": "60"})
 
 
-    email = form_data.username.strip().lower()
+    try:
+        email = normalize_email(form_data.username)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
     user = db.query(User).filter(
         User.email == email
@@ -147,6 +156,7 @@ def login_user(
 
     if (
         user is None
+        or not user.hashed_password
         or not verify_password(
             form_data.password,
             user.hashed_password

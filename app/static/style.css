@@ -148,3 +148,10 @@ details {position:relative}
  .analytics-controls select {width:100%}
  #auth-panel {padding:22px}
 }
+
+#google-button {display:flex;justify-content:center;min-height:40px}
+.separator {display:flex;align-items:center;gap:12px;margin:18px 0;color:var(--muted);font-size:12px}
+.separator:before,.separator:after {content:"";height:1px;flex:1;background:var(--line)}
+#link-password {margin:10px 0}
+#link-google button[type=submit] {background:var(--blue);color:white}
+#auth-email[aria-invalid=true] {border-color:#bb2939}

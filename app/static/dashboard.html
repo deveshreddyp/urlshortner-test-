@@ -38,13 +38,24 @@
                     <p id="auth-subtitle">Access your URL dashboard.</p>
                 </div>
 
-                <form id="auth-form">
+                <div id="google-section" hidden>
+                    <div id="google-button"></div>
+                    <div class="separator">or use email</div>
+                </div>
+                <form id="link-google" hidden>
+                    <label>Confirm your existing vkurl password to link Google
+                        <input type="password" id="link-password" autocomplete="current-password" required>
+                    </label>
+                    <button type="submit">Link Google and sign in</button>
+                    <button type="button" id="cancel-link">Cancel</button>
+                </form>
+                <form id="auth-form" novalidate>
 
                     <div class="input-wrapper">
                         <input
                             type="email"
                             id="auth-email"
-                            placeholder="Email address"
+                            placeholder="name@example.com" aria-label="Email address" maxlength="254" aria-describedby="auth-message"
                             autocomplete="email"
                             required
                         >
@@ -54,7 +65,7 @@
                         <input
                             type="password"
                             id="auth-password"
-                            placeholder="Password"
+                            placeholder="Password" aria-label="Password"
                             autocomplete="current-password"
                             required
                         >
@@ -182,6 +193,6 @@
             </div>
         </main>
     </div>
-    <script src="/static/script.js?v=option-a"></script>
+    <script src="/static/script.js?v=google1"></script>
 </body>
 </html>

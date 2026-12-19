@@ -25,6 +25,10 @@ def exercise(page):
     assert page.request.get(base+"/favicon.ico").status == 200
     assert page.request.get(base+"/api/urls").status == 401
     assert page.request.get(base+"/api/export.csv").status == 401
+    for bad in ["a@@example.com", "wrong@domain", "a..b@example.com", "bad@.example.com"]:
+        page.fill("#auth-email", bad)
+        page.click("#auth-submit-btn")
+        expect(loc("#auth-message")).to_contain_text("valid email")
     page.click("#auth-toggle-btn")
     page.fill("#auth-email", email)
     page.fill("#auth-password", password)
