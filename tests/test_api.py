@@ -1,14 +1,11 @@
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from threading import Event
-from time import sleep
 
 import pytest
-from redis.exceptions import TimeoutError as RedisTimeout
 from sqlalchemy import event
 
 from app.cache import redis_client
-from app.models import ClickEvent, URL
+from app.models import ClickEvent, DailyClick, URL
 
 
 DESTINATION = "https://example.org/target"
@@ -24,59 +21,42 @@ def assert_clicks(db, code, expected):
     link = db.query(URL).filter_by(short_code=code).one()
     assert link.click_count == expected
     assert db.query(ClickEvent).filter_by(url_id=link.id).count() == expected
+    days = db.query(DailyClick).filter_by(url_id=link.id)
+    assert sum(day.clicks for day in days) == expected
 
 
-@pytest.mark.parametrize("cache", ["warm", "stale", "write_timeout"])
-def test_concurrent_clicks(auth_client, test_db, monkeypatch, cache):
+@pytest.mark.parametrize("workers", [1, 16, 32])
+def test_concurrent_clicks(auth_client, test_db, monkeypatch, workers):
     code = create_link(auth_client)
-    # Public visitors follow the link without the owner's credentials.
     del auth_client.headers["Authorization"]
-    key = f"url:{code}"
-    if cache == "write_timeout":
-        def fail_write(*args, **kwargs):
-            sleep(0.02)
-            raise RedisTimeout("Simulated slow write")
+    redis_client.set(f"url:{code}", "https://example.org/old")
 
-        monkeypatch.setattr(redis_client, "set", fail_write)
-    else:
-        redis_client.set(key, DESTINATION if cache == "warm" else "https://example.org/old")
+    def unexpected_redis(*args, **kwargs):
+        pytest.fail("Public redirects must not use Redis")
+
+    monkeypatch.setattr(redis_client, "execute_command", unexpected_redis)
 
     def redirect(_):
         response = auth_client.get(f"/{code}", follow_redirects=False)
         assert response.status_code == 302
         assert response.headers["location"] == DESTINATION
 
-    with ThreadPoolExecutor(max_workers=16) as pool:
+    with ThreadPoolExecutor(max_workers=workers) as pool:
         list(pool.map(redirect, range(64)))
 
     assert_clicks(test_db, code, 64)
-    if cache != "write_timeout":
-        assert redis_client.get(key) == DESTINATION
 
 
-def test_click_committed_before_cache_fill(auth_client, test_db, monkeypatch):
+def test_daily_clicks_removed_with_link(auth_client, test_db):
     code = create_link(auth_client)
-    started, release = Event(), Event()
-    original_set = redis_client.set
-
-    def blocked_set(*args, **kwargs):
-        started.set()
-        assert release.wait(timeout=10)
-        return original_set(*args, **kwargs)
-
-    monkeypatch.setattr(redis_client, "set", blocked_set)
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        pending = pool.submit(auth_client.get, f"/{code}", follow_redirects=False)
-        try:
-            assert started.wait(timeout=10)
-            # A separate DB session must see both writes while Redis is blocked.
-            assert_clicks(test_db, code, 1)
-        finally:
-            release.set()
-        assert pending.result().status_code == 302
+    assert auth_client.get(f"/{code}", follow_redirects=False).status_code == 302
+    assert_clicks(test_db, code, 1)
+    assert auth_client.delete(f"/api/urls/{code}").is_success
+    assert not test_db.query(DailyClick).count()
+    assert not test_db.query(ClickEvent).count()
 
 
-def test_failed_commit_does_not_fill_cache(auth_client, test_db):
+def test_failed_commit_rolls_back_all_counts(auth_client, test_db):
     code = create_link(auth_client)
     session_type = type(test_db)
 
@@ -90,7 +70,6 @@ def test_failed_commit_does_not_fill_cache(auth_client, test_db):
     finally:
         event.remove(session_type, "before_commit", reject_commit)
 
-    assert redis_client.get(f"url:{code}") is None
     assert_clicks(test_db, code, 0)
 
 
@@ -107,7 +86,6 @@ def test_inactive_cached_link_records_no_click(auth_client, test_db, status):
 
     response = auth_client.get(f"/{code}", follow_redirects=False)
     assert response.status_code == status
-    assert redis_client.get(f"url:{code}") is None
     assert_clicks(test_db, code, 0)
 
 
@@ -134,7 +112,6 @@ def test_redirect_expired_url_first(auth_client, test_db):
     test_db.commit()
     print("TEST DB EXPIRY:", record.expires_at)
     print("TEST DB NOW:", datetime.now(timezone.utc))
-    redis_client.delete(f"url:{short_code}")
 
     # Expiry is checked on redirect; expect the link to be unavailable.
     response = auth_client.get(f"/{short_code}", follow_redirects=False)
@@ -230,7 +207,6 @@ def test_redirect_expired_url(auth_client, test_db):
     print("\nTEST EXPIRY:", record.expires_at)
     print("TEST CURRENT TIME:", datetime.now(timezone.utc))
 
-    redis_client.delete(f"url:{short_code}")
 
     response = auth_client.get(
         f"/{short_code}",
