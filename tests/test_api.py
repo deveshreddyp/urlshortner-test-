@@ -1,27 +1,114 @@
-from datetime import datetime, timedelta, timezone
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from threading import Event
+from time import sleep
 
-from fastapi.testclient import TestClient
-from app.main import app
-from app.models import URL
+import pytest
+from redis.exceptions import TimeoutError as RedisTimeout
+from sqlalchemy import event
+
 from app.cache import redis_client
+from app.models import ClickEvent, URL
 
-def test_concurrent_clicks(auth_client, test_db):
-    create_response = auth_client.post("/api/shorten", json={"url": "https://example.com"})
-    assert create_response.status_code == 201, create_response.text
-    short_code = create_response.json()["short_code"]
 
-    def make_request():
-        with TestClient(app) as client:
-            return client.get(f"/{short_code}", follow_redirects=False)
+DESTINATION = "https://example.org/target"
 
-    with ThreadPoolExecutor(max_workers=5) as executor:
-        responses = list(executor.map(lambda _: make_request(), range(10)))
 
-    assert all(response.status_code == 302 for response in responses)
-    test_db.expire_all()
-    url_record = test_db.query(URL).filter(URL.short_code == short_code).first()
-    assert url_record.click_count == 10
+def create_link(client):
+    response = client.post("/api/shorten", json={"url": DESTINATION})
+    assert response.status_code == 201, response.text
+    return response.json()["short_code"]
+
+
+def assert_clicks(db, code, expected):
+    link = db.query(URL).filter_by(short_code=code).one()
+    assert link.click_count == expected
+    assert db.query(ClickEvent).filter_by(url_id=link.id).count() == expected
+
+
+@pytest.mark.parametrize("cache", ["warm", "stale", "write_timeout"])
+def test_concurrent_clicks(auth_client, test_db, monkeypatch, cache):
+    code = create_link(auth_client)
+    # Public visitors follow the link without the owner's credentials.
+    del auth_client.headers["Authorization"]
+    key = f"url:{code}"
+    if cache == "write_timeout":
+        def fail_write(*args, **kwargs):
+            sleep(0.02)
+            raise RedisTimeout("Simulated slow write")
+
+        monkeypatch.setattr(redis_client, "set", fail_write)
+    else:
+        redis_client.set(key, DESTINATION if cache == "warm" else "https://example.org/old")
+
+    def redirect(_):
+        response = auth_client.get(f"/{code}", follow_redirects=False)
+        assert response.status_code == 302
+        assert response.headers["location"] == DESTINATION
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        list(pool.map(redirect, range(64)))
+
+    assert_clicks(test_db, code, 64)
+    if cache != "write_timeout":
+        assert redis_client.get(key) == DESTINATION
+
+
+def test_click_committed_before_cache_fill(auth_client, test_db, monkeypatch):
+    code = create_link(auth_client)
+    started, release = Event(), Event()
+    original_set = redis_client.set
+
+    def blocked_set(*args, **kwargs):
+        started.set()
+        assert release.wait(timeout=10)
+        return original_set(*args, **kwargs)
+
+    monkeypatch.setattr(redis_client, "set", blocked_set)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(auth_client.get, f"/{code}", follow_redirects=False)
+        try:
+            assert started.wait(timeout=10)
+            # A separate DB session must see both writes while Redis is blocked.
+            assert_clicks(test_db, code, 1)
+        finally:
+            release.set()
+        assert pending.result().status_code == 302
+
+
+def test_failed_commit_does_not_fill_cache(auth_client, test_db):
+    code = create_link(auth_client)
+    session_type = type(test_db)
+
+    def reject_commit(session):
+        raise RuntimeError("Simulated commit failure")
+
+    event.listen(session_type, "before_commit", reject_commit)
+    try:
+        with pytest.raises(RuntimeError, match="Simulated commit failure"):
+            auth_client.get(f"/{code}", follow_redirects=False)
+    finally:
+        event.remove(session_type, "before_commit", reject_commit)
+
+    assert redis_client.get(f"url:{code}") is None
+    assert_clicks(test_db, code, 0)
+
+
+@pytest.mark.parametrize("status", [404, 410])
+def test_inactive_cached_link_records_no_click(auth_client, test_db, status):
+    code = create_link(auth_client)
+    link = test_db.query(URL).filter_by(short_code=code).one()
+    if status == 404:
+        link.enabled = False
+    else:
+        link.expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    test_db.commit()
+    redis_client.set(f"url:{code}", DESTINATION)
+
+    response = auth_client.get(f"/{code}", follow_redirects=False)
+    assert response.status_code == status
+    assert redis_client.get(f"url:{code}") is None
+    assert_clicks(test_db, code, 0)
 
 
 def test_redirect_nonexistent_url(test_client):

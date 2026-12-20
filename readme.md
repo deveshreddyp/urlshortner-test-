@@ -79,10 +79,14 @@ Use the interactive [OpenAPI documentation](https://vkurl.onrender.com/docs) for
 
 The live stack uses Render, Neon PostgreSQL and Render Key Value. See [render.yaml](render.yaml) for service definitions. The deployment branch is `codex/linkly-deployment`. Allow extra time for the first request after an idle period.
 
-PostgreSQL checks link state, increments counters atomically and records timestamped click events. Redis caches destinations for up to five minutes. The API checks cached values against PostgreSQL before redirecting. Per-IP limits allow five shortening requests per minute and 15 per minute per authentication endpoint. Redis outages can disable rate limiting.
+PostgreSQL checks link state, increments the counter and records the click event in one statement. The API validates cached destinations against PostgreSQL on every redirect. It commits the click before writing to Redis so a slow cache write cannot hold the link's row lock. Redis caches destinations for up to five minutes. Per-IP limits allow five shortening requests per minute and 15 per minute per authentication endpoint. Redis outages can disable rate limiting.
 
 [GitHub Actions](.github/workflows/test.yml) runs pytest, JavaScript syntax checks, the Docker stack and Chromium tests. It also checks PostgreSQL readiness and Redis command activity. Google identity tests simulate token verification so CI needs no personal Google account.
 
 For local tests, install `pip install -r requirements-dev.txt playwright` and `python -m playwright install chromium`. Point `TEST_DATABASE_URL` at a **disposable PostgreSQL database** named `url_shortener_test` before running `python -m pytest -q`. With the local stack running, `python e2e/browser.py` creates a unique account, exercises link management and removes the sample link. Set `LINKLY_SCREENSHOTS` to an existing output directory to capture desktop and mobile views.
+
+### Redirect concurrency checks
+
+With the disposable test database configured as above, run `python -m pytest -q tests/test_api.py -k 'concurrent or cache' --durations=10`. Each concurrent case sends 64 requests through 16 workers to one link, starting with a warm cache, a stale destination or simulated 20 ms cache write timeouts. The tests check every redirect destination, the link counter and the number of click events. They run in-process and never follow the redirects. Separate tests block a cache write and simulate a failed commit to verify transaction ordering without relying on timing thresholds.
 
 [License](LICENSE)

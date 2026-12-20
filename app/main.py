@@ -12,7 +12,7 @@ from fastapi.security import OAuth2PasswordRequestForm
 
 from sqlalchemy.orm import Session
 from sqlalchemy.exc import SQLAlchemyError
-from sqlalchemy import update, text, func
+from sqlalchemy import select, text, func
 
 from app.database import get_db
 from app.models import URL, ClickEvent, User
@@ -400,40 +400,53 @@ def shorten_url(
 # REDIRECT WITH CLICK TRACKING
 # -------------------------
 
+# Only an updated row produces a click event. NULLIF lets PostgreSQL confirm
+# a cache hit without sending the destination back or retrying a stale hit.
+RECORD_REDIRECT = text("""
+    WITH clicked AS (
+        UPDATE urls
+        SET click_count = click_count + 1
+        WHERE short_code = :code AND enabled
+          AND (expires_at IS NULL OR expires_at > clock_timestamp())
+        RETURNING id, NULLIF(original_url, :cached) AS destination, expires_at
+    ), logged AS (
+        INSERT INTO click_events (url_id, clicked_at)
+        SELECT id, clock_timestamp() AT TIME ZONE 'UTC' FROM clicked
+    )
+    SELECT destination, expires_at FROM clicked
+""")
+
+
 @app.get("/{short_code}")
 def redirect_url(
     short_code: str,
     db: Session = Depends(get_db)
 ):
-
     cache_key = f"url:{short_code}"
-    now = utc_naive_now()
-
     cached = get_cache(cache_key)
-    # Guard the write against stale cache entries and concurrent changes.
-    query = update(URL).where(
-        URL.short_code == short_code, URL.enabled,
-        (URL.expires_at == None) | (URL.expires_at > datetime.now(timezone.utc))
-    ).values(click_count=URL.click_count + 1)
-    hit = None
-    if cached:
-        hit = db.scalar(query.where(URL.original_url == cached).returning(URL.id))
-    if hit:
+
+    # Release the row lock and pooled connection before any Redis write.
+    with db.begin():
+        row = db.execute(RECORD_REDIRECT, {"code": short_code, "cached": cached}).first()
+        if row is None:
+            enabled = db.scalar(select(URL.enabled).where(URL.short_code == short_code))
+
+    if row is None:
+        if cached is not None:
+            delete_cache(cache_key)
+        if not enabled:
+            raise HTTPException(404, "Short URL not found")
+        raise HTTPException(410, "This short URL has expired")
+
+    destination, expiry = row
+    if destination is None:
         destination = cached
     else:
-        row = db.execute(query.returning(URL.id, URL.original_url, URL.expires_at)).first()
-        if not row:
-            delete_cache(cache_key)
-            record = db.query(URL).filter_by(short_code=short_code).first()
-            if not record or not record.enabled:
-                raise HTTPException(404, "Short URL not found")
-            raise HTTPException(410, "This short URL has expired")
-        hit, destination, expiry = row
-        ttl = min(300, int((utc_naive(expiry)-now).total_seconds())) if expiry else 300
+        ttl = 300
+        if expiry is not None:
+            ttl = min(ttl, int((utc_naive(expiry) - utc_naive_now()).total_seconds()))
         if ttl > 0:
             set_cache(cache_key, destination, expiry=ttl)
-    db.add(ClickEvent(url_id=hit, clicked_at=now))
-    db.commit()
     return RedirectResponse(destination, status_code=302)
 
 
