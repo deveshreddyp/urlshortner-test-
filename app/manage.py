@@ -5,6 +5,8 @@ from qrcode.image.svg import SvgPathImage
 from fastapi import APIRouter, Depends, Request, HTTPException, Response
 from pydantic import BaseModel, HttpUrl, field_validator
 
+from app import streams
+from app.cache import redis_client
 from app.auth import get_current_user
 from app.database import get_db
 from app.models import DailyClick, URL
@@ -27,8 +29,11 @@ class Change(BaseModel):
         return URLCreate.validate_url(value) if value else None
 
 
-def owned(short_code: str, db=Depends(get_db), user=Depends(get_current_user)):
-    record = db.query(URL).filter_by(user_id=user.id, short_code=short_code).first()
+def owned(short_code: str, request: Request, db=Depends(get_db), user=Depends(get_current_user)):
+    query = db.query(URL).filter_by(user_id=user.id, short_code=short_code)
+    if request.method == "PATCH" and os.getenv("CLICK_MODE") == "streams":
+        query = query.with_for_update()
+    record = query.first()
     if not record:
         raise HTTPException(404, "Short URL not found")
     return record
@@ -36,6 +41,8 @@ def owned(short_code: str, db=Depends(get_db), user=Depends(get_current_user)):
 
 @router.patch("/api/urls/{short_code}")
 def change(data: Change, record=Depends(owned), db=Depends(get_db)):
+    if os.getenv("CLICK_MODE") == "streams":
+        streams.invalidate(redis_client, record.short_code)
     if data.url is not None:
         record.original_url = str(data.url)
     if data.enabled is not None:

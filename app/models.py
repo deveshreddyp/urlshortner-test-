@@ -2,6 +2,7 @@ from datetime import date, datetime
 
 from sqlalchemy import (
     BigInteger,
+    Uuid,
     String,
     Text,
     Date,
@@ -139,3 +140,22 @@ class DailyClick(Base):
     )
     click_date: Mapped[date] = mapped_column(Date, primary_key=True)
     clicks: Mapped[int] = mapped_column(BigInteger, nullable=False)
+
+
+class StreamReceipt(Base):
+    __tablename__ = "stream_receipts"
+
+    event_id = mapped_column(Uuid, primary_key=True)
+    url_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("urls.id", ondelete="CASCADE"), index=True
+    )
+
+
+class PendingClick(Base):
+    __tablename__ = "pending_clicks"
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    url_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("urls.id", ondelete="CASCADE"), index=True
+    )
+    clicked_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

@@ -143,14 +143,6 @@ function showTrend(cell, url) {
 // AUTH HELPERS
 // ============================================
 
-function getToken() {
-    return localStorage.getItem(TOKEN_KEY);
-}
-
-function saveToken(token) {
-    localStorage.setItem(TOKEN_KEY, token);
-}
-
 function clearToken() {
     localStorage.removeItem(TOKEN_KEY);
     requestVersion++;
@@ -354,9 +346,10 @@ authForm.addEventListener("submit", async (e) => {
         loginData.append("username", email);
         loginData.append("password", password);
 
-        const loginResponse = await fetch("/api/auth/login", {
+        const loginResponse = await fetch("/api/auth/session", {
             method: "POST",
             headers: {
+                "X-Linkly-Dashboard": "1",
                 "Content-Type": "application/x-www-form-urlencoded"
             },
             body: loginData
@@ -374,7 +367,7 @@ authForm.addEventListener("submit", async (e) => {
             );
         }
 
-        saveToken(loginResult.access_token);
+
 
         authPassword.value = "";
 
@@ -401,15 +394,9 @@ authForm.addEventListener("submit", async (e) => {
 
 async function apiFetch(url, options = {}) {
 
-    const token = getToken();
-
-    if (!token) {
-        throw new Error("Please login first.");
-    }
-
     const headers = {
         ...(options.headers || {}),
-        "Authorization": `Bearer ${token}`
+        "X-Linkly-Dashboard": "1"
     };
 
     const response = await fetch(url, {
@@ -422,7 +409,7 @@ async function apiFetch(url, options = {}) {
         clearToken();
 
         showAuthPanel(
-            "Session expired. Please login again."
+            "Please sign in to continue."
         );
 
         throw new Error("Session expired.");
@@ -476,7 +463,14 @@ async function initializeDashboard() {
 // LOGOUT
 // ============================================
 
-logoutBtn.addEventListener("click", () => {
+logoutBtn.addEventListener("click", async () => {
+    try {
+        const result = await apiFetch("/api/auth/session", {method: "DELETE"});
+        if (!result.ok) throw new Error("Logout failed");
+    } catch {
+        window.alert("Could not confirm logout. Please retry.");
+        return;
+    }
 
     clearToken();
 
@@ -1327,8 +1321,8 @@ linkForm.onsubmit = event => {
 
 async function signInGoogle(credential, password) {
     try {
-        const response = await fetch("/api/auth/google", {
-            method: "POST", headers: {"Content-Type":"application/json"},
+        const response = await fetch("/api/auth/google/session", {
+            method: "POST", headers: {"Content-Type":"application/json", "X-Linkly-Dashboard":"1"},
             body: JSON.stringify({credential, password})
         });
         const result = await response.json();
@@ -1343,7 +1337,7 @@ async function signInGoogle(credential, password) {
         if (!response.ok) throw Error(getErrorMessage(result,"Google login failed."));
         resetLinking();
         authForm.reset();
-        saveToken(result.access_token);
+
         await initializeDashboard();
     } catch (error) {
         showAuthMessage(error.message,"error");
@@ -1378,15 +1372,8 @@ async function configureGoogle() {
     }
 }
 
-if (getToken()) {
-
-    initializeDashboard();
-
-} else {
-
-    showAuthPanel();
-
-}
+localStorage.removeItem(TOKEN_KEY);
+initializeDashboard();
 
 setAuthMode(false);
 

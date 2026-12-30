@@ -7,6 +7,7 @@ from app.database import Base, engine
 
 
 def migrate(connection):
+    connection.execute(text("SET LOCAL lock_timeout = '5s'"))
     connection.execute(text("SELECT pg_advisory_xact_lock(2385611)"))
     context.configure(connection=connection, target_metadata=Base.metadata)
     context.run_migrations()

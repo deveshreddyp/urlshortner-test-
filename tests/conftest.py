@@ -5,6 +5,7 @@ from sqlalchemy.engine import make_url
 test_url = os.environ["TEST_DATABASE_URL"]
 if make_url(test_url).database != "url_shortener_test":
     raise RuntimeError("Use a disposable url_shortener_test database")
+os.environ["CLICK_MODE"] = "sync"
 os.environ["DATABASE_URL"] = test_url
 os.environ["JWT_SECRET_KEY"] = "test-only-secret"
 import app.cache as cache

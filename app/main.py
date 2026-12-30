@@ -1,6 +1,12 @@
 
 from datetime import datetime, timezone, timedelta
-from uuid import uuid4
+import os
+import secrets
+from fastapi import Response
+from sqlalchemy.dialects.postgresql import insert
+from app import streams
+from app.click_worker import ENQUEUE
+from app.auth import require_dashboard, set_session
 from pathlib import Path
 from sqlalchemy.exc import IntegrityError
 from fastapi import Query
@@ -28,7 +34,7 @@ from app.schemas import (
     UserResponse,
     TokenResponse,
 )
-from app.utils import encode_base62
+from app.utils import ALPHABET
 from app.cache import redis_client
 from app.logger import logger
 from app.rate_limit import check_rate_limit
@@ -48,7 +54,6 @@ app = FastAPI(
 STATIC_DIR = Path(__file__).parent / "static"
 
 from app.manage import router, matching, public_base, LinkState, filter_state
-from fastapi import Response
 from app.google_login import google_router
 from app.schemas import normalize_email
 app.include_router(google_router)
@@ -164,6 +169,17 @@ def login_user(
         access_token=create_access_token(user.id),
         token_type="bearer"
     )
+
+
+@app.post("/api/auth/session", dependencies=[Depends(require_dashboard)])
+def start_session(request: Request, response: Response, token: TokenResponse = Depends(login_user)):
+    return set_session(request, response, token.access_token)
+
+
+@app.delete("/api/auth/session", dependencies=[Depends(require_dashboard)])
+def end_session(response: Response):
+    response.delete_cookie("linkly_session", path="/api")
+    return {"authenticated": False}
 
 
 @app.get(
@@ -349,39 +365,20 @@ def shorten_url(
 
     try:
 
-        new_url = URL(
-            short_code="p" + uuid4().hex[:19],
-            original_url=str(data.url),
-            expires_at=data.expires_at,
-            user_id=current_user.id
-        )
-
-        db.add(new_url)
-        db.flush()
-
-        code = encode_base62(new_url.id)
-        # Preserve the Base62 default while avoiding previously claimed aliases.
-        if code in {"docs","redoc","dashboard","health","static","api"} or db.query(URL.id).filter_by(short_code=code).first():
-            code = "_" + code
-        new_url.short_code = data.alias or code
-
-        db.commit()
-        db.refresh(new_url)
-
-        short_url = (
-            f"{public_base(request)}/"
-            f"{new_url.short_code}"
-        )
-
-        logger.info(
-            "URL CREATED | short_code=%s",
-            new_url.short_code
-        )
-
-        return URLResponse(
-            short_code=new_url.short_code,
-            short_url=short_url
-        )
+        for _ in range(5):
+            code = data.alias or "".join(secrets.choice(ALPHABET) for _ in range(10))
+            statement = insert(URL).values(
+                short_code=code, original_url=str(data.url), expires_at=data.expires_at,
+                user_id=current_user.id, click_count=0,
+            ).on_conflict_do_nothing(index_elements=[URL.short_code]).returning(URL.id)
+            if db.scalar(statement) is not None:
+                db.commit()
+                return URLResponse(short_code=code, short_url=f"{public_base(request)}/{code}")
+            if data.alias:
+                db.rollback()
+                raise HTTPException(409, "Code unavailable, retry or choose another alias")
+        db.rollback()
+        raise HTTPException(503, "Please retry link creation")
 
     except IntegrityError:
         db.rollback()
@@ -421,8 +418,23 @@ RECORD_REDIRECT = text("""
 
 @app.get("/{short_code}")
 def redirect_url(short_code: str, db: Session = Depends(get_db)):
+    mode = os.getenv("CLICK_MODE", "sync")
+    statement = ENQUEUE if mode == "batch" else RECORD_REDIRECT
+    try:
+        if mode == "streams":
+            return streams.redirect(
+                redis_client, db, short_code,
+                lambda session, code: resolve_click(session, RECORD_REDIRECT, code),
+            )
+        return resolve_click(db, statement, short_code)
+    except SQLAlchemyError as exc:
+        logger.exception("Redirect transaction failed")
+        raise HTTPException(503, "Redirect temporarily unavailable", headers={"Retry-After": "3"}) from exc
+
+
+def resolve_click(db, statement, short_code):
     with db.begin():
-        destination = db.scalar(RECORD_REDIRECT, {"code": short_code})
+        destination = db.scalar(statement, {"code": short_code})
         if destination is None:
             enabled = db.scalar(select(URL.enabled).where(URL.short_code == short_code))
             if not enabled:
@@ -568,7 +580,7 @@ def delete_url(
     record = db.query(URL).filter(
         URL.short_code == short_code,
         URL.user_id == current_user.id
-    ).first()
+    ).with_for_update().first()
 
     if record is None:
         raise HTTPException(
@@ -576,6 +588,8 @@ def delete_url(
             detail="Short URL not found"
         )
 
+    if os.getenv("CLICK_MODE") == "streams":
+        streams.invalidate(redis_client, short_code)
     db.delete(record)
     db.commit()
 
